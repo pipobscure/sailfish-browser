@@ -2974,9 +2974,7 @@ Page {
     Component {
         id: desktopBookmarkWriter_
 
-        DesktopBookmarkWriter {
-            onSaved: destroy()
-        }
+        Browser.AppGridWriter {}
     }
 
     Browser.PopUpMenu {

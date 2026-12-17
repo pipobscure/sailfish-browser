@@ -15,18 +15,24 @@ class QJsonObject;
 class QGuiApplication;
 class QNetworkAccessManager;
 class QQuickView;
+class WebAppManifest;
 
 // A web app added to the app grid runs as its own instance of the browser:
 //
-//   <browser> x-webapp:<id> <start url> [<name>]
+//   <link to the browser> x-webapp:<id> [<start url> [<name>]]
 //
 // with its own Gecko profile, its own D-Bus name and a window without browser
 // chrome. Launching the same app again activates the running instance.
 //
-// Its entry in the app grid is a link to the start page marked with
-// "#x-webapp=<id>", so the home screen can delete it like any link. The home
-// screen hands the link to the browser, which starts the app through the
-// launcher service (see WebAppLauncher) instead of opening a tab.
+// Its entry in the app grid comes with a package of its own (see
+// WebAppPackage), so the home screen can delete it by uninstalling the
+// package. Without a start url, the app takes it and its name from the
+// package's entry.
+//
+// Earlier versions added apps as links to the start page marked with
+// "#x-webapp=<id>". The home screen hands such a link to the browser, which
+// starts the app through the launcher service (see WebAppLauncher) instead
+// of opening a tab, until the app has a package.
 class WebApp : public QObject
 {
     Q_OBJECT
@@ -38,8 +44,8 @@ class WebApp : public QObject
     Q_PROPERTY(QUrl icon READ icon NOTIFY iconChanged)
     Q_PROPERTY(QUrl startUrl READ startUrl CONSTANT)
     Q_PROPERTY(QUrl scope READ scope CONSTANT)
-    // Shown on the app's notifications: all web apps share the browser's
-    // binary, after which the home screen would name them.
+    // Shown on the app's notifications, which the home screen would
+    // otherwise show with the browser's icon.
     Q_PROPERTY(QString iconPath READ iconPath NOTIFY iconPathChanged)
     Q_PROPERTY(QString serviceName READ ownServiceName CONSTANT)
 
@@ -48,14 +54,11 @@ public:
     static bool requested(const QStringList &arguments);
     // Runs the web app until it quits and returns the exit code.
     static int run(QGuiApplication *app, QQuickView *view);
-    // The home screen tells apart windows of the same binary by their
-    // Wayland surface class, matched against X-apkd-packageName of the
-    // desktop entry. Must be called before the window is shown; returns the
-    // class, which is <prefix>.<executable base name>.
-    static QString useWindowClass(const QString &prefix);
-    static QString windowClassFor(const QString &prefix);
-    static QString browserWindowClassPrefix();
-    static QString windowClassPrefix(const QString &id) { return serviceName(id); }
+    // The id of the app for a start page: adding a page twice gives the same
+    // app. The id is also a D-Bus name element.
+    static QString idForUrl(const QUrl &startUrl);
+    // The D-Bus name the app owns while it runs.
+    static QString serviceName(const QString &id);
 
     QString appId() const { return m_id; }
     QString name() const { return m_name; }
@@ -76,8 +79,8 @@ public:
     // Finds the manifest link in the start page without the view.
     void discoverManifest();
 
-    // Where the browser records an app's desktop entry and the app keeps its
-    // manifest and icon.
+    // The app's Gecko profile, where the browser also records an app's link
+    // entry and the app keeps its manifest and icon.
     static QString dataDirectory(const QString &id);
     // The app grid link that starts the app.
     static QString linkUrl(const QUrl &startUrl, const QString &id);
@@ -87,6 +90,12 @@ public:
     // Called when the browser starts: turns app entries of older versions
     // into links and removes the data of apps deleted from the app grid.
     static void maintainDesktopEntries();
+    // Offers once to install a package for each app that only has a link
+    // entry of an earlier version, and removes links of apps that have
+    // packages. Shows the system's confirmation dialog for each app.
+    static void offerPackages();
+    // Removes the link entries of an app, which its package replaces.
+    static void removeLinkEntries(const QString &id);
 
 public slots:
     // Called over D-Bus when the app is launched again.
@@ -114,12 +123,11 @@ private:
                          const QUrl &startUrl, const QString &name);
     static QString desktopEntry(const QString &id);
     void applyManifest(const QJsonObject &manifest, const QUrl &manifestUrl);
-    void saveIcon(const QUrl &iconUrl);
+    void manifestLoaded(WebAppManifest *manifest);
     void updateDesktopEntry(const QString &name, const QString &iconPath);
     QString desktopEntryPath() const;
     void setName(const QString &name);
     void loadIcon();
-    static QString serviceName(const QString &id);
 
     QString m_id;
     QString m_name;

@@ -108,8 +108,6 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
         app->setQuitOnLastWindowClosed(true);
         return WebApp::run(app.data(), view.data());
     }
-    qInfo() << "Browser window class" << WebApp::useWindowClass(WebApp::browserWindowClassPrefix());
-
     BrowserService *service = new BrowserService(app.data());
     // Handle command line launch
     if (!service->registered()) {
@@ -212,6 +210,12 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
     // the home screen would otherwise show its window as a running browser.
     static bool browserShown = false;
     QObject::connect(view.data(), &QWindow::visibleChanged, [](bool visible) {
+        if (visible && !browserShown) {
+            // Apps added to the app grid by earlier versions get packages,
+            // which needs the person to confirm each: only once the browser
+            // is in use, not when it is started in the background.
+            QTimer::singleShot(3000, &WebApp::offerPackages);
+        }
         browserShown = browserShown || visible;
     });
     auto quitIfOnlyForLink = []() {

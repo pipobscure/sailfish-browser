@@ -11,14 +11,13 @@
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include <QDir>
-#include <QCryptographicHash>
 #include <QtConcurrent>
 
 #include "desktopbookmarkwriter.h"
 #include "browserpaths.h"
 #include "faviconmanager.h"
 #include "datafetcher.h"
-#include "../webapp.h"
+#include "../webappinstaller.h"
 
 static bool dbw_testMode = false;
 
@@ -52,14 +51,6 @@ QString escapeDesktopEntryValue(const QString &value)
     return escaped;
 }
 
-// Web apps are named after their start address, so adding a page twice
-// gives the same app. The id is also a D-Bus name element.
-QString webAppId(const QString &url)
-{
-    return QStringLiteral("w") + QString::fromLatin1(
-                QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex().left(20));
-}
-
 }
 
 DesktopBookmarkWriter::DesktopBookmarkWriter(QObject *parent)
@@ -91,6 +82,27 @@ void DesktopBookmarkWriter::save(const QString &url, const QString &title, const
     QString effectiveIcon = icon;
     if (url.trimmed().isEmpty() || title.trimmed().isEmpty()) {
         emit saved(QString());
+        return;
+    }
+
+    const QUrl pageUrl(url.trimmed());
+    if (!isTestModeEnabled()
+            && (pageUrl.scheme() == QLatin1String("https") || pageUrl.scheme() == QLatin1String("http"))) {
+        // A web page becomes an app: its own instance of the browser with
+        // its own storage and no browser chrome, installed as a package of
+        // its own (see webapp.h).
+        const QString name = title.trimmed();
+        WebAppInstaller *installer = new WebAppInstaller(this);
+        connect(installer, &WebAppInstaller::finished, this,
+                [this, installer, name](bool installed, const QString &desktopFile, const QString &error) {
+            installer->deleteLater();
+            if (!installed && !error.isEmpty()) {
+                emit failed(name, error);
+            }
+            emit saved(desktopFile);
+        });
+        emit preparing(name);
+        installer->add(pageUrl, name, icon);
         return;
     }
 
@@ -155,41 +167,6 @@ QString DesktopBookmarkWriter::write(const QString &url, const QString &title, c
 {
     QString fileName = uniqueDesktopFileName(title);
     const QString escapedTitle = escapeDesktopEntryValue(title.trimmed());
-    const QUrl pageUrl(url.trimmed());
-    if (pageUrl.scheme() == QLatin1String("https") || pageUrl.scheme() == QLatin1String("http")) {
-        // A web page becomes an app: its own instance of the browser with
-        // its own storage and no browser chrome (see webapp.h). Its entry is
-        // a link, which the home screen can delete; the browser starts the
-        // app when it is asked to open the link.
-        const QString id = webAppId(pageUrl.toString());
-        const QString data = QString("[Desktop Entry]\n"
-                                     "Type=Link\n"
-                                     "Name=%1\n"
-                                     "Icon=%2\n"
-                                     "URL=%3\n"
-                                     "Comment=%4\n"
-                                     "X-Browser-WebApp-Url=%5\n").arg(escapedTitle,
-                                                                       escapeDesktopEntryValue(icon),
-                                                                       escapeDesktopEntryValue(WebApp::linkUrl(pageUrl, id)),
-                                                                       escapedTitle,
-                                                                       escapeDesktopEntryValue(pageUrl.toString()));
-        QFile desktopFile(fileName);
-        if (desktopFile.open(QFile::WriteOnly)) {
-            desktopFile.write(data.toUtf8());
-            desktopFile.close();
-            // The browser finds the app's entry here, and the app updates
-            // it from the site's manifest.
-            const QString dataDir = WebApp::dataDirectory(id);
-            QDir().mkpath(dataDir);
-            QFile pointer(dataDir + QStringLiteral("/desktop-entry"));
-            if (pointer.open(QFile::WriteOnly)) {
-                pointer.write(fileName.toUtf8());
-            }
-            return fileName;
-        }
-        return QString();
-    }
-
     QString desktopFileData = QString("[Desktop Entry]\n" \
                                       "Type=Link\n" \
                                       "Name=%1\n" \

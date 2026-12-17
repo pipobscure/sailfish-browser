@@ -43,7 +43,11 @@ qml.files = qml/*.qml qml/pages qml/cover
 INSTALLS += qml
 
 # C++ sources
-SOURCES += main.cpp webapp.cpp
-HEADERS += webapp.h
+SOURCES += main.cpp webapp.cpp webappinstaller.cpp webappmanifest.cpp webapppackage.cpp
+HEADERS += webapp.h webappinstaller.h webappmanifest.h webapppackage.h
+
+# Web apps in the app grid are packages built with librpmbuild.
+PKGCONFIG += rpm
+LIBS += -lrpmbuild
 
 OTHER_FILES += qml/*.qml qml/pages/*.qml qml/pages/components/*.qml qml/cover/*.qml

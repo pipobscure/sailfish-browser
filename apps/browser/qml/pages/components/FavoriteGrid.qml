@@ -134,9 +134,7 @@ IconGridViewBase {
 
     Component {
         id: desktopBookmarkWriter
-        DesktopBookmarkWriter {
-            onSaved: destroy()
-        }
+        AppGridWriter {}
     }
 
     Component {

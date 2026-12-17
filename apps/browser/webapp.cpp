@@ -29,11 +29,15 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSaveFile>
+#include <QCryptographicHash>
 
 #include <webengine.h>
 #include <webenginesettings.h>
 
 #include "faviconmanager.h"
+#include "webappinstaller.h"
+#include "webappmanifest.h"
+#include "webapppackage.h"
 
 namespace {
 // Not an option: the sandbox only lets the browser's launcher start it with
@@ -268,9 +272,10 @@ QString WebApp::serviceName(const QString &id)
     return BrowserService + QStringLiteral(".webapp.") + id;
 }
 
-QString WebApp::browserWindowClassPrefix()
+QString WebApp::idForUrl(const QUrl &startUrl)
 {
-    return BrowserService;
+    return QStringLiteral("w") + QString::fromLatin1(
+                QCryptographicHash::hash(startUrl.toString().toUtf8(), QCryptographicHash::Sha256).toHex().left(20));
 }
 
 WebApp::WebApp(const QString &id, const QUrl &startUrl, const QString &name, QObject *parent)
@@ -307,22 +312,6 @@ bool sameOrigin(const QUrl &a, const QUrl &b)
 {
     return a.scheme() == b.scheme() && a.host() == b.host() && a.port() == b.port();
 }
-
-// The longest side of an icon's "sizes", 0 when unknown, -1 for "any".
-int iconSize(const QString &sizes)
-{
-    int best = 0;
-    for (const QString &size : sizes.split(QLatin1Char(' '), QString::SkipEmptyParts)) {
-        if (size.compare(QLatin1String("any"), Qt::CaseInsensitive) == 0) {
-            return -1;
-        }
-        const QStringList wh = size.toLower().split(QLatin1Char('x'));
-        if (wh.size() == 2) {
-            best = qMax(best, qMax(wh.at(0).toInt(), wh.at(1).toInt()));
-        }
-    }
-    return best;
-}
 }
 
 void WebApp::applyManifest(const QJsonObject &manifest, const QUrl &manifestUrl)
@@ -356,72 +345,9 @@ void WebApp::useManifest(const QString &href)
     if (!m_network) {
         m_network = new QNetworkAccessManager(this);
     }
-
-    QNetworkReply *reply = m_network->get(QNetworkRequest(manifestUrl));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, manifestUrl]() {
-        reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            qWarning() << "Web app" << m_id << "could not load its manifest" << reply->errorString();
-            return;
-        }
-        const QJsonObject manifest = QJsonDocument::fromJson(reply->readAll()).object();
-        if (manifest.isEmpty()) {
-            return;
-        }
-        applyManifest(manifest, manifestUrl);
-
-        QDir().mkpath(m_dataDir);
-        QSaveFile stored(m_dataDir + QStringLiteral("/manifest.json"));
-        if (stored.open(QIODevice::WriteOnly)) {
-            QJsonObject saved;
-            saved.insert(QStringLiteral("url"), manifestUrl.toString());
-            saved.insert(QStringLiteral("manifest"), manifest);
-            stored.write(QJsonDocument(saved).toJson());
-            stored.commit();
-        }
-
-        // The launcher label: short_name is meant for it.
-        QString name = manifest.value(QStringLiteral("short_name")).toString().trimmed();
-        if (name.isEmpty()) {
-            name = manifest.value(QStringLiteral("name")).toString().trimmed();
-        }
-
-        // Prefer an icon for any purpose (not only maskable or monochrome)
-        // and the smallest one that is still large enough for the launcher,
-        // else the largest.
-        const int wanted = 256;
-        QUrl iconUrl;
-        int iconScore = 0;
-        for (const QJsonValue &value : manifest.value(QStringLiteral("icons")).toArray()) {
-            const QJsonObject icon = value.toObject();
-            const QString purpose = icon.value(QStringLiteral("purpose")).toString(QStringLiteral("any"));
-            if (!purpose.split(QLatin1Char(' ')).contains(QLatin1String("any"))) {
-                continue;
-            }
-            const QString src = icon.value(QStringLiteral("src")).toString();
-            if (src.isEmpty()) {
-                continue;
-            }
-            int size = iconSize(icon.value(QStringLiteral("sizes")).toString());
-            if (size < 0) {
-                size = wanted;   // "any": scalable
-            }
-            const int score = size >= wanted ? 100000 - size : size;
-            if (!iconUrl.isValid() || score > iconScore) {
-                iconUrl = manifestUrl.resolved(QUrl(src));
-                iconScore = score;
-            }
-        }
-
-        if (!name.isEmpty()) {
-            setName(name);
-        }
-        if (iconUrl.isValid()) {
-            saveIcon(iconUrl);
-        } else {
-            updateDesktopEntry(m_name, QString());
-        }
-    });
+    WebAppManifest *manifest = new WebAppManifest(m_network, this);
+    connect(manifest, &WebAppManifest::finished, this, [this, manifest]() { manifestLoaded(manifest); });
+    manifest->load(manifestUrl);
 }
 
 void WebApp::discoverManifest()
@@ -429,64 +355,34 @@ void WebApp::discoverManifest()
     if (!m_network) {
         m_network = new QNetworkAccessManager(this);
     }
-    QNetworkRequest request(m_startUrl);
-    request.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
-    QNetworkReply *reply = m_network->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            qWarning() << "Web app" << m_id << "could not load its start page" << reply->errorString();
-            return;
-        }
-        // <link rel="manifest" href="..."> in either attribute order.
-        const QString html = QString::fromUtf8(reply->read(512 * 1024));
-        static const QRegularExpression link(
-                    QStringLiteral("<link\\b[^>]*\\brel\\s*=\\s*[\"']?[^\"'>]*\\bmanifest\\b[^>]*>"),
-                    QRegularExpression::CaseInsensitiveOption);
-        static const QRegularExpression href(
-                    QStringLiteral("\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"),
-                    QRegularExpression::CaseInsensitiveOption);
-        const QRegularExpressionMatch linkMatch = link.match(html);
-        if (!linkMatch.hasMatch()) {
-            qInfo() << "Web app" << m_id << "has no manifest";
-            updateDesktopEntry(m_name, QString());
-            return;
-        }
-        const QRegularExpressionMatch hrefMatch = href.match(linkMatch.captured(0));
-        QString value = hrefMatch.captured(1) + hrefMatch.captured(2) + hrefMatch.captured(3);
-        value.replace(QLatin1String("&amp;"), QLatin1String("&"));
-        const QUrl manifestUrl = reply->url().resolved(QUrl(value));
-        qInfo() << "Web app" << m_id << "manifest" << manifestUrl;
-        useManifest(manifestUrl.toString());
-    });
+    WebAppManifest *manifest = new WebAppManifest(m_network, this);
+    connect(manifest, &WebAppManifest::finished, this, [this, manifest]() { manifestLoaded(manifest); });
+    manifest->discover(m_startUrl);
 }
 
-void WebApp::saveIcon(const QUrl &iconUrl)
+void WebApp::manifestLoaded(WebAppManifest *manifest)
 {
-    QNetworkReply *reply = m_network->get(QNetworkRequest(iconUrl));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        reply->deleteLater();
-        QImage image;
-        if (reply->error() != QNetworkReply::NoError || !image.loadFromData(reply->readAll())) {
-            qWarning() << "Web app" << m_id << "could not load its icon" << reply->url();
-            updateDesktopEntry(m_name, QString());
-            return;
-        }
-        if (qMax(image.width(), image.height()) > 512) {
-            image = image.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        }
-        const QString path = m_dataDir + QStringLiteral("/icon.png");
-        QSaveFile file(path);
-        if (file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit()) {
-            updateDesktopEntry(m_name, path);
-            emit iconPathChanged();
-            // The file keeps its name: clear the icon first so that images
-            // showing it load it again.
-            m_icon = QUrl();
-            emit iconChanged();
-            loadIcon();
-        }
-    });
+    manifest->deleteLater();
+    if (manifest->manifest().isEmpty()) {
+        updateDesktopEntry(m_name, QString());
+        return;
+    }
+    applyManifest(manifest->manifest(), manifest->manifestUrl());
+    const QString iconPath = manifest->save(m_dataDir);
+    if (!manifest->name().isEmpty()) {
+        setName(manifest->name());
+    }
+    // Only a link entry can be updated; a package entry stays as it was
+    // installed.
+    updateDesktopEntry(m_name, iconPath);
+    if (!iconPath.isEmpty()) {
+        emit iconPathChanged();
+        // The file keeps its name: clear the icon first so that images
+        // showing it load it again.
+        m_icon = QUrl();
+        emit iconChanged();
+        loadIcon();
+    }
 }
 
 void WebApp::setName(const QString &name)
@@ -593,23 +489,6 @@ void WebApp::openExternally(const QUrl &url) const
     QDBusConnection::sessionBus().asyncCall(message);
 }
 
-QString WebApp::useWindowClass(const QString &prefix)
-{
-    // Qt names the Wayland surface class (xdg app_id) after the reversed
-    // organization domain followed by the executable's base name. The domain
-    // has no other use on Linux.
-    QStringList domain = prefix.split(QLatin1Char('.'), QString::SkipEmptyParts);
-    std::reverse(domain.begin(), domain.end());
-    QCoreApplication::setOrganizationDomain(domain.join(QLatin1Char('.')));
-    return windowClassFor(prefix);
-}
-
-QString WebApp::windowClassFor(const QString &prefix)
-{
-    return prefix + QLatin1Char('.')
-            + QFileInfo(QCoreApplication::applicationFilePath()).baseName();
-}
-
 void WebApp::activate()
 {
     emit activationRequested();
@@ -649,7 +528,11 @@ QString WebApp::desktopEntry(const QString &id)
             return path;
         }
     }
-    return webAppEntries().value(id);
+    const QString link = webAppEntries().value(id);
+    if (!link.isEmpty()) {
+        return link;
+    }
+    return WebAppPackage::installed(id) ? WebAppPackage::desktopFilePath(id) : QString();
 }
 
 bool WebApp::openLink(const QString &url)
@@ -730,9 +613,13 @@ void WebApp::maintainDesktopEntries()
 
     // An app deleted from the app grid leaves its data behind; remove it
     // unless the app is still running. Never when the entries could not be
-    // looked at.
-    if (!QFileInfo(applicationsDirectory()).isDir() || !QFileInfo(applicationsDirectory()).isReadable()) {
-        return;
+    // looked at: links in the person's applications directory, package
+    // entries in the system's.
+    for (const QString &directory : { applicationsDirectory(),
+                                      QFileInfo(WebAppPackage::desktopFilePath(QStringLiteral("x"))).path() }) {
+        if (!QFileInfo(directory).isDir() || !QFileInfo(directory).isReadable()) {
+            return;
+        }
     }
     QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
     QDir apps(webAppsDirectory());
@@ -747,6 +634,62 @@ void WebApp::maintainDesktopEntries()
         }
         qInfo() << "Removing the data of deleted web app" << id;
         QDir(apps.filePath(id)).removeRecursively();
+    }
+}
+
+void WebApp::removeLinkEntries(const QString &id)
+{
+    if (!validId(id)) {
+        return;
+    }
+    const QFileInfoList files = QDir(applicationsDirectory()).entryInfoList(
+                QStringList(QStringLiteral("*.desktop")), QDir::Files);
+    for (const QFileInfo &file : files) {
+        if (entryAppId(readDesktopEntry(file.filePath())) == id) {
+            qInfo() << "Web app" << id << "has a package: removing its entry" << file.filePath();
+            QFile::remove(file.filePath());
+        }
+    }
+    QFile::remove(dataDirectory(id) + QStringLiteral("/desktop-entry"));
+}
+
+void WebApp::offerPackages()
+{
+    const QHash<QString, QString> entries = webAppEntries();
+    for (auto entry = entries.cbegin(); entry != entries.cend(); ++entry) {
+        const QString &id = entry.key();
+        if (WebAppPackage::installed(id)) {
+            // Installed while the browser was not running.
+            removeLinkEntries(id);
+            continue;
+        }
+        const QStringList lines = readDesktopEntry(entry.value());
+        const QUrl startUrl(desktopEntryValue(lines, QStringLiteral("X-Browser-WebApp-Url")));
+        const QString dataDir = dataDirectory(id);
+        const QString offered = dataDir + QStringLiteral("/package-offered");
+        if (desktopEntryValue(lines, QStringLiteral("Type")) != QLatin1String("Link") || !webUrl(startUrl)
+                || !QFileInfo(dataDir).isDir() || QFileInfo::exists(offered)) {
+            continue;
+        }
+        // Once: the person may not want it, and can still add the page to
+        // the app grid again. The app keeps its data, logins included.
+        writeFile(offered, QByteArray());
+
+        QString name = desktopEntryValue(lines, QStringLiteral("Name")).simplified();
+        if (name.isEmpty()) {
+            name = startUrl.host();
+        }
+        QImage icon(dataDir + QStringLiteral("/icon.png"));
+        if (icon.isNull()) {
+            icon = WebAppInstaller::localImage(desktopEntryValue(lines, QStringLiteral("Icon")));
+        }
+        if (icon.isNull()) {
+            icon = WebAppInstaller::placeholderIcon(name, id);
+        }
+        qInfo() << "Offering a package for web app" << id << "in place of" << entry.value();
+        WebAppInstaller *installer = new WebAppInstaller(qApp);
+        QObject::connect(installer, &WebAppInstaller::finished, installer, &QObject::deleteLater);
+        installer->install(id, startUrl, name, icon);
     }
 }
 
@@ -793,7 +736,6 @@ WebApp *WebApp::start(QGuiApplication *app, QQuickView *view, const QString &id,
     QObject::connect(webApp, &WebApp::nameChanged, view, [view, webApp]() {
         view->setTitle(webApp->name());
     });
-    qInfo() << "Web app window class" << useWindowClass(windowClassPrefix(id));
     view->rootContext()->setContextProperty(QStringLiteral("WebApp"), webApp);
     view->setSource(QUrl::fromLocalFile(QStringLiteral(DEPLOYMENT_PATH "webapp.qml")));
     view->showFullScreen();
@@ -818,10 +760,16 @@ int WebApp::run(QGuiApplication *app, QQuickView *view)
     }
 
     const QString id = arguments.value(1).mid(WebAppScheme.length());
-    const QUrl startUrl(arguments.value(2));
-    const QString name = arguments.value(3);
+    QUrl startUrl(arguments.value(2));
+    QString name = arguments.value(3);
+    if (arguments.size() == 2 && validId(id)) {
+        // Started from its package's entry, which says where the app starts.
+        const QStringList entry = readDesktopEntry(WebAppPackage::desktopFilePath(id));
+        startUrl = QUrl(desktopEntryValue(entry, QStringLiteral("X-Browser-WebApp-Url")));
+        name = desktopEntryValue(entry, QStringLiteral("Name"));
+    }
     if (!validId(id) || !webUrl(startUrl)) {
-        qWarning() << "Usage:" << arguments.value(0) << WebAppScheme + QStringLiteral("<id>") << "<url> [<name>]";
+        qWarning() << "Usage:" << arguments.value(0) << WebAppScheme + QStringLiteral("<id>") << "[<url> [<name>]]";
         return 1;
     }
 

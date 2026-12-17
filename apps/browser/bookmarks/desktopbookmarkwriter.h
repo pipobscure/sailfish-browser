@@ -26,10 +26,18 @@ public:
     static void setTestModeEnabled(bool testMode);
     static bool isTestModeEnabled();
 
+    // A web page becomes an app in the app grid (see WebAppInstaller),
+    // other urls become links.
     Q_INVOKABLE void save(const QString &url, const QString &title, const QString &icon);
 
 signals:
+    // Empty desktopFile when nothing was saved.
     void saved(const QString &desktopFile);
+    // A web app is being prepared; the system asks to confirm its
+    // installation next.
+    void preparing(const QString &title);
+    // Adding a web app failed for the given reason.
+    void failed(const QString &title, const QString &reason);
 
 private slots:
     void desktopFileWritten();
