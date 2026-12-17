@@ -33,6 +33,8 @@
 #include <webengine.h>
 #include <webenginesettings.h>
 
+#include "faviconmanager.h"
+
 namespace {
 // Not an option: the sandbox only lets the browser's launcher start it with
 // arguments matching its Exec line, "%U", which takes no options.
@@ -286,6 +288,7 @@ WebApp::WebApp(const QString &id, const QUrl &startUrl, const QString &name, QOb
         applyManifest(saved.value(QStringLiteral("manifest")).toObject(),
                       QUrl(saved.value(QStringLiteral("url")).toString()));
     }
+    loadIcon();
 }
 
 QString WebApp::dataDirectory(const QString &id)
@@ -405,7 +408,7 @@ void WebApp::useManifest(const QString &href)
         }
 
         if (!name.isEmpty()) {
-            m_name = name;
+            setName(name);
         }
         if (iconUrl.isValid()) {
             saveIcon(iconUrl);
@@ -470,13 +473,64 @@ void WebApp::saveIcon(const QUrl &iconUrl)
         QSaveFile file(path);
         if (file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit()) {
             updateDesktopEntry(m_name, path);
+            // The file keeps its name: clear the icon first so that images
+            // showing it load it again.
+            m_icon = QUrl();
+            emit iconChanged();
+            loadIcon();
         }
     });
 }
 
+void WebApp::setName(const QString &name)
+{
+    if (m_name != name) {
+        m_name = name;
+        emit nameChanged();
+    }
+}
+
+void WebApp::loadIcon()
+{
+    // The icon from the manifest, else the one the app was added with: the
+    // page's favicon as a data url, a file or a theme icon name.
+    QUrl icon;
+    const QString saved = m_dataDir + QStringLiteral("/icon.png");
+    if (QFileInfo(saved).isFile()) {
+        icon = QUrl::fromLocalFile(saved);
+    } else {
+        QFile desktop(desktopEntryPath());
+        if (desktop.open(QIODevice::ReadOnly)) {
+            for (const QByteArray &line : desktop.readAll().split('\n')) {
+                if (!line.startsWith("Icon=")) {
+                    continue;
+                }
+                const QString value = QString::fromUtf8(line.mid(5)).trimmed();
+                if (value.startsWith(QLatin1String("data:image/"))) {
+                    icon = QUrl(value);
+                } else if (value.startsWith(QLatin1Char('/'))) {
+                    icon = QUrl::fromLocalFile(value);
+                } else if (!value.isEmpty() && value != FaviconManager::defaultDesktopBookmarkIcon()) {
+                    icon = QUrl(QStringLiteral("image://theme/") + value);
+                }
+                break;
+            }
+        }
+    }
+    if (m_icon != icon) {
+        m_icon = icon;
+        emit iconChanged();
+    }
+}
+
+QString WebApp::desktopEntryPath() const
+{
+    return desktopEntry(m_id);
+}
+
 void WebApp::updateDesktopEntry(const QString &name, const QString &iconPath)
 {
-    const QString desktopPath = desktopEntry(m_id);
+    const QString desktopPath = desktopEntryPath();
     if (desktopPath.isEmpty()) {
         return;
     }
@@ -685,6 +739,11 @@ WebApp *WebApp::start(QGuiApplication *app, QQuickView *view, const QString &id,
     QDir().mkpath(profile);
     SailfishOS::WebEngine::initialize(profile);
     SailfishOS::WebEngineSettings::initialize();
+    // Pages see that they run as an installed app:
+    // matchMedia("(display-mode: standalone)") matches. EmbedLite's
+    // EmbedLiteDisplayMode applies this to the app's top-level pages.
+    SailfishOS::WebEngineSettings::instance()->setPreference(
+                QStringLiteral("embedlite.display_mode"), QStringLiteral("standalone"));
 
     QObject::connect(webApp, &WebApp::activationRequested, view, [view]() {
         view->showFullScreen();
@@ -693,6 +752,9 @@ WebApp *WebApp::start(QGuiApplication *app, QQuickView *view, const QString &id,
     });
 
     view->setTitle(webApp->name());
+    QObject::connect(webApp, &WebApp::nameChanged, view, [view, webApp]() {
+        view->setTitle(webApp->name());
+    });
     qInfo() << "Web app window class" << useWindowClass(windowClassPrefix(id));
     view->rootContext()->setContextProperty(QStringLiteral("WebApp"), webApp);
     view->setSource(QUrl::fromLocalFile(QStringLiteral(DEPLOYMENT_PATH "webapp.qml")));

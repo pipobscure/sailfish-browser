@@ -32,7 +32,10 @@ class WebApp : public QObject
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.sailfishos.browser.webapp")
     Q_PROPERTY(QString appId READ appId CONSTANT)
-    Q_PROPERTY(QString name READ name CONSTANT)
+    Q_PROPERTY(QString name READ name NOTIFY nameChanged)
+    // The app's icon as the app grid shows it, empty when the app only has
+    // the generic bookmark icon.
+    Q_PROPERTY(QUrl icon READ icon NOTIFY iconChanged)
     Q_PROPERTY(QUrl startUrl READ startUrl CONSTANT)
     Q_PROPERTY(QUrl scope READ scope CONSTANT)
 
@@ -54,6 +57,7 @@ public:
     QString name() const { return m_name; }
     QUrl startUrl() const { return m_startUrl; }
     QUrl scope() const { return m_scope; }
+    QUrl icon() const { return m_icon; }
 
     // Whether a navigation to url stays inside the app.
     Q_INVOKABLE bool inScope(const QUrl &url) const;
@@ -84,6 +88,8 @@ public slots:
 
 signals:
     void activationRequested();
+    void nameChanged();
+    void iconChanged();
 
 private:
     friend class WebAppLauncher;
@@ -99,12 +105,16 @@ private:
     void applyManifest(const QJsonObject &manifest, const QUrl &manifestUrl);
     void saveIcon(const QUrl &iconUrl);
     void updateDesktopEntry(const QString &name, const QString &iconPath);
+    QString desktopEntryPath() const;
+    void setName(const QString &name);
+    void loadIcon();
     static QString serviceName(const QString &id);
 
     QString m_id;
     QString m_name;
     QUrl m_startUrl;
     QUrl m_scope;
+    QUrl m_icon;
     QString m_dataDir;
     QNetworkAccessManager *m_network = nullptr;
 };
