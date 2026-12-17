@@ -198,6 +198,13 @@ QString DesktopBookmarkWriter::write(const QString &url, const QString &title, c
         if (desktopFile.open(QFile::WriteOnly)) {
             desktopFile.write(data.toUtf8());
             desktopFile.close();
+            // The app updates its entry from the site's manifest.
+            const QString dataDir = WebApp::dataDirectory(webAppId(pageUrl.toString()));
+            QDir().mkpath(dataDir);
+            QFile pointer(dataDir + QStringLiteral("/desktop-entry"));
+            if (pointer.open(QFile::WriteOnly)) {
+                pointer.write(fileName.toUtf8());
+            }
             return fileName;
         }
         return QString();

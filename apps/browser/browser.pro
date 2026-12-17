@@ -1,4 +1,4 @@
-QT += qml quick gui dbus concurrent
+QT += qml quick gui dbus concurrent network
 # The name of your app
 TARGET = sailfish-browser
 

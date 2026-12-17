@@ -9,7 +9,10 @@
 #include <QString>
 #include <QUrl>
 
+class QJsonObject;
+
 class QGuiApplication;
+class QNetworkAccessManager;
 class QQuickView;
 
 // A web app added to the app grid runs as its own instance of the browser:
@@ -50,6 +53,16 @@ public:
     Q_INVOKABLE bool inScope(const QUrl &url) const;
     // Hands a url that leaves the app to the default browser.
     Q_INVOKABLE void openExternally(const QUrl &url) const;
+    // Called with the page's <link rel="manifest"> href once it has loaded:
+    // takes the app's name, icon and scope from the Web App Manifest and
+    // updates the app's entry in the app grid.
+    Q_INVOKABLE void useManifest(const QString &href);
+    // Finds the manifest link in the start page without the view.
+    void discoverManifest();
+
+    // Where the browser records an app's desktop entry and the app keeps its
+    // manifest and icon.
+    static QString dataDirectory(const QString &id);
 
 public slots:
     // Called over D-Bus when the app is launched again.
@@ -60,12 +73,17 @@ signals:
 
 private:
     WebApp(const QString &id, const QUrl &startUrl, const QString &name, QObject *parent);
+    void applyManifest(const QJsonObject &manifest, const QUrl &manifestUrl);
+    void saveIcon(const QUrl &iconUrl);
+    void updateDesktopEntry(const QString &name, const QString &iconPath);
     static QString serviceName(const QString &id);
 
     QString m_id;
     QString m_name;
     QUrl m_startUrl;
     QUrl m_scope;
+    QString m_dataDir;
+    QNetworkAccessManager *m_network = nullptr;
 };
 
 #endif // WEBAPP_H

@@ -45,6 +45,19 @@ ApplicationWindow {
                 anchors.fill: parent
                 url: WebApp.startUrl
 
+                property bool manifestChecked
+
+                onLoadingChanged: {
+                    if (loading || manifestChecked) {
+                        return
+                    }
+                    manifestChecked = true
+                    runJavaScript("(function() {"
+                                  + " var link = document.querySelector('link[rel~=\\\"manifest\\\"]');"
+                                  + " return link ? link.href : ''; })()",
+                                  function(href) { WebApp.useManifest(href || "") })
+                }
+
                 onUrlChanged: {
                     if (WebApp.inScope(url)) {
                         return
