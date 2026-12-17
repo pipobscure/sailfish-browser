@@ -144,6 +144,11 @@ void Browser::showChrome()
     emit DeclarativeWebUtils::instance()->showChrome();
 }
 
+void Browser::activateNotification(const QString &name, const QString &action, const QString &origin)
+{
+    emit DeclarativeWebUtils::instance()->notificationActivated(name, action, origin);
+}
+
 void Browser::cancelDownload(int transferId)
 {
     DownloadManager::instance()->cancelTransfer(transferId);

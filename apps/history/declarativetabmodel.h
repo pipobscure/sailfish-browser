@@ -45,6 +45,9 @@ public:
     Q_INVOKABLE void remove(int index);
     Q_INVOKABLE void clear();
     Q_INVOKABLE bool activateTab(const QString &url, bool reload = false);
+    // Activates a tab showing a page of origin (scheme://host[:port]),
+    // preferring the active tab.
+    Q_INVOKABLE bool activateTabForOrigin(const QString &origin);
     Q_INVOKABLE void activateTab(int index, bool reload = false);
     Q_INVOKABLE void closeActiveTab();
     Q_INVOKABLE int newTab(const QString &url, bool fromExternal);

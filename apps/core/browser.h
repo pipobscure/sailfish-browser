@@ -35,6 +35,7 @@ public slots:
     void openNewTabView();
 
     void showChrome();
+    void activateNotification(const QString &name, const QString &action, const QString &origin);
 
     void cancelDownload(int transferId);
     void restartDownload(int transferid);

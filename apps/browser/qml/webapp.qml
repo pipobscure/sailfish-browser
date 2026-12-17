@@ -9,6 +9,9 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 import Sailfish.WebView 1.0
+// Namespaced: shared/ also holds the browser's own WebView, which would
+// shadow Sailfish.WebView's.
+import "shared" as Shared
 
 ApplicationWindow {
     id: window
@@ -32,6 +35,23 @@ ApplicationWindow {
     }
 
     allowedOrientations: defaultAllowedOrientations
+
+    // The page's notifications, named after the app. Taps raise the window
+    // through WebApp.activateNotification.
+    Shared.WebNotifications {
+        id: notifications
+
+        appName: WebApp.name
+        appIcon: WebApp.iconPath
+        service: WebApp.serviceName
+        path: "/"
+        iface: "org.sailfishos.browser.webapp"
+    }
+
+    Connections {
+        target: WebApp
+        onNotificationActivated: notifications.activate(name, action)
+    }
     _defaultPageOrientations: Orientation.All
 
     // Keep the cover's picture of the page current while the app is in use:

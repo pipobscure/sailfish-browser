@@ -3020,6 +3020,16 @@ Page {
         }
     }
 
+    // Web notifications of all tabs. Empty app name and icon: the home
+    // screen takes the browser's from its desktop entry.
+    Shared.WebNotifications {
+        id: webNotifications
+
+        service: "org.sailfishos.browser.ui"
+        path: "/ui"
+        iface: "org.sailfishos.browser.ui"
+    }
+
     Connections {
         target: WebUtils
         onOpenUrlRequested: {
@@ -3065,6 +3075,26 @@ Page {
             window.activate()
         }
         onActivateNewTabViewRequested: activateNewTabView()
+        onNotificationActivated: {
+            // Hand the tap to the page or its service worker, which may open
+            // or focus a window itself; show a tab of the site meanwhile.
+            var known = webNotifications.activate(name, action)
+            if (AccessPolicy.browserEnabled && origin !== "") {
+                if (browserPage.status !== PageStatus.Active) {
+                    pageStack.pop(browserPage, PageStackAction.Immediate)
+                }
+                if (webView.tabModel.activateTabForOrigin(origin)) {
+                    webView.releaseActiveTabOwnership()
+                    overlay.dismiss(true, !Qt.application.active /* immediate */)
+                } else if (!known) {
+                    // Left over from an earlier run: open the site.
+                    WebUtils.openUrl(origin)
+                    return
+                }
+            }
+            bringToForeground(webView.chromeWindow)
+            window.activate()
+        }
         onShowChrome: {
             pageStack.pop(browserPage, PageStackAction.Immediate)
             overlay.dismiss(true, !Qt.application.active /* immediate */)

@@ -116,6 +116,32 @@ bool DeclarativeTabModel::activateTab(const QString& url, bool reload)
     return false;
 }
 
+bool DeclarativeTabModel::activateTabForOrigin(const QString &origin)
+{
+    const QUrl originUrl(origin);
+    if (origin.isEmpty() || !originUrl.isValid() || originUrl.host().isEmpty()) {
+        return false;
+    }
+    auto sameOrigin = [&originUrl](const QString &urlStr) {
+        const QUrl url(urlStr);
+        return url.scheme() == originUrl.scheme()
+                && url.host() == originUrl.host()
+                && url.port() == originUrl.port();
+    };
+
+    const int active = activeTabIndex();
+    if (active >= 0 && active < m_tabs.size() && sameOrigin(m_tabs.at(active).url())) {
+        return true;
+    }
+    for (int i = 0; i < m_tabs.size(); i++) {
+        if (!m_tabs.at(i).hidden() && sameOrigin(m_tabs.at(i).url())) {
+            activateTab(i, false);
+            return true;
+        }
+    }
+    return false;
+}
+
 void DeclarativeTabModel::activateTab(int index, bool reload)
 {
     if (m_tabs.isEmpty()) {

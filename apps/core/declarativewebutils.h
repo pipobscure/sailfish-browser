@@ -48,6 +48,7 @@ signals:
     void openSettingsRequested();
     void activateNewTabViewRequested();
     void showChrome();
+    void notificationActivated(const QString &name, const QString &action, const QString &origin);
 
     void firstUseDoneChanged();
     void dumpMemoryInfo(const QString &fileName);

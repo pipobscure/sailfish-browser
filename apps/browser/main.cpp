@@ -228,6 +228,8 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
                         browser, &Browser::openNewTabView);
         browser->connect(uiService, &BrowserUIService::showChrome,
                         browser, &Browser::showChrome);
+        browser->connect(uiService, &BrowserUIService::notificationActivated,
+                        browser, &Browser::activateNotification);
     }
 
     browser->connect(service, &BrowserService::cancelTransferRequested,

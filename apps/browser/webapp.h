@@ -38,6 +38,10 @@ class WebApp : public QObject
     Q_PROPERTY(QUrl icon READ icon NOTIFY iconChanged)
     Q_PROPERTY(QUrl startUrl READ startUrl CONSTANT)
     Q_PROPERTY(QUrl scope READ scope CONSTANT)
+    // Shown on the app's notifications: all web apps share the browser's
+    // binary, after which the home screen would name them.
+    Q_PROPERTY(QString iconPath READ iconPath NOTIFY iconPathChanged)
+    Q_PROPERTY(QString serviceName READ ownServiceName CONSTANT)
 
 public:
     // Returns true when the arguments ask for a web app.
@@ -58,6 +62,8 @@ public:
     QUrl startUrl() const { return m_startUrl; }
     QUrl scope() const { return m_scope; }
     QUrl icon() const { return m_icon; }
+    QString iconPath() const;
+    QString ownServiceName() const { return serviceName(m_id); }
 
     // Whether a navigation to url stays inside the app.
     Q_INVOKABLE bool inScope(const QUrl &url) const;
@@ -85,11 +91,16 @@ public:
 public slots:
     // Called over D-Bus when the app is launched again.
     Q_SCRIPTABLE void activate();
+    // Called over D-Bus by the home screen when one of the app's
+    // notifications or its action is tapped.
+    Q_SCRIPTABLE void activateNotification(const QString &name, const QString &action, const QString &origin);
 
 signals:
     void activationRequested();
     void nameChanged();
     void iconChanged();
+    void notificationActivated(const QString &name, const QString &action, const QString &origin);
+    void iconPathChanged();
 
 private:
     friend class WebAppLauncher;

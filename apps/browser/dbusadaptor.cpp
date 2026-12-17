@@ -73,3 +73,8 @@ void UIServiceDBusAdaptor::closeTab(int tabId)
 {
     m_BrowserService->closeTab(tabId);
 }
+
+void UIServiceDBusAdaptor::activateNotification(const QString &name, const QString &action, const QString &origin)
+{
+    m_BrowserService->activateNotification(name, action, origin);
+}

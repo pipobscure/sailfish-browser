@@ -181,6 +181,11 @@ void BrowserUIService::activateNewTabView()
     emit activateNewTabViewRequested();
 }
 
+void BrowserUIService::activateNotification(const QString &name, const QString &action, const QString &origin)
+{
+    emit notificationActivated(name, action, origin);
+}
+
 void BrowserUIService::requestTab(int tabId, const QString &url)
 {
     DBusContext *context = new DBusContext(message(), connection());

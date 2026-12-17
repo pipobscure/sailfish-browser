@@ -67,12 +67,16 @@ public slots:
     void requestTab(int id, const QString &url);
     void closeTab(int id);
     void requestTabReturned(int tabId, void* context);
+    // The home screen calls this when a web notification, or one of its
+    // actions, is tapped.
+    void activateNotification(const QString &name, const QString &action, const QString &origin);
 
 signals:
     void openUrlRequested(const QString &url);
     void openSettingsRequested();
     void activateNewTabViewRequested();
     void showChrome();
+    void notificationActivated(const QString &name, const QString &action, const QString &origin);
 
 private:
     uint getCallerPid() const;

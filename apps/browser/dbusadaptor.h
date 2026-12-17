@@ -53,6 +53,7 @@ public slots:
 
     void requestTab(int tabId, const QString &url);
     void closeTab(int tabId);
+    void activateNotification(const QString &name, const QString &action, const QString &origin);
 
 private:
     BrowserUIService *m_BrowserService;

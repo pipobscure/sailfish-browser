@@ -473,6 +473,7 @@ void WebApp::saveIcon(const QUrl &iconUrl)
         QSaveFile file(path);
         if (file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit()) {
             updateDesktopEntry(m_name, path);
+            emit iconPathChanged();
             // The file keeps its name: clear the icon first so that images
             // showing it load it again.
             m_icon = QUrl();
@@ -606,6 +607,18 @@ QString WebApp::windowClassFor(const QString &prefix)
 void WebApp::activate()
 {
     emit activationRequested();
+}
+
+void WebApp::activateNotification(const QString &name, const QString &action, const QString &origin)
+{
+    emit activationRequested();
+    emit notificationActivated(name, action, origin);
+}
+
+QString WebApp::iconPath() const
+{
+    const QString path = m_dataDir + QStringLiteral("/icon.png");
+    return QFileInfo::exists(path) ? path : QString();
 }
 
 QString WebApp::linkUrl(const QUrl &startUrl, const QString &id)
