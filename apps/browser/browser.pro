@@ -43,6 +43,7 @@ qml.files = qml/*.qml qml/pages qml/cover
 INSTALLS += qml
 
 # C++ sources
-SOURCES += main.cpp
+SOURCES += main.cpp webapp.cpp
+HEADERS += webapp.h
 
 OTHER_FILES += qml/*.qml qml/pages/*.qml qml/pages/components/*.qml qml/cover/*.qml

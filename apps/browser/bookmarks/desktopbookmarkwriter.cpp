@@ -11,6 +11,7 @@
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include <QDir>
+#include <QCryptographicHash>
 #include <QtConcurrent>
 
 #include "desktopbookmarkwriter.h"
@@ -48,6 +49,30 @@ QString escapeDesktopEntryValue(const QString &value)
         }
     }
     return escaped;
+}
+
+// Quotes an Exec argument as the Desktop Entry Specification asks.
+QString quoteExecArgument(const QString &argument)
+{
+    QString quoted(QLatin1Char('"'));
+    for (const QChar character : argument) {
+        if (character == QLatin1Char('"') || character == QLatin1Char('`')
+                || character == QLatin1Char('$') || character == QLatin1Char('\\')) {
+            quoted.append(QLatin1Char('\\'));
+        }
+        quoted.append(character);
+    }
+    quoted.append(QLatin1Char('"'));
+    // A literal percent sign must be written as %%.
+    return quoted.replace(QLatin1Char('%'), QStringLiteral("%%"));
+}
+
+// Web apps are named after their start address, so adding a page twice
+// gives the same app. The id is also a D-Bus name element.
+QString webAppId(const QString &url)
+{
+    return QStringLiteral("w") + QString::fromLatin1(
+                QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex().left(20));
 }
 
 }
@@ -145,6 +170,34 @@ QString DesktopBookmarkWriter::write(const QString &url, const QString &title, c
 {
     QString fileName = uniqueDesktopFileName(title);
     const QString escapedTitle = escapeDesktopEntryValue(title.trimmed());
+    const QUrl pageUrl(url.trimmed());
+    if (pageUrl.scheme() == QLatin1String("https") || pageUrl.scheme() == QLatin1String("http")) {
+        // A web page becomes an app: its own instance of the browser with
+        // its own storage and no browser chrome (see webapp.h).
+        const QString exec = QStringLiteral("/usr/bin/invoker --type=silica-qt5 -A -F %1 -- "
+                                            "/usr/bin/sailfish-browser x-webapp:%2 %3 %4")
+                .arg(quoteExecArgument(fileName), webAppId(pageUrl.toString()),
+                     quoteExecArgument(pageUrl.toString()), quoteExecArgument(title.trimmed()));
+        const QString data = QString("[Desktop Entry]\n"
+                                     "Type=Application\n"
+                                     "Name=%1\n"
+                                     "Icon=%2\n"
+                                     "Exec=%3\n"
+                                     "Comment=%4\n"
+                                     "X-Browser-WebApp-Url=%5\n").arg(escapedTitle,
+                                                                        escapeDesktopEntryValue(icon),
+                                                                        escapeDesktopEntryValue(exec),
+                                                                        escapedTitle,
+                                                                        escapeDesktopEntryValue(pageUrl.toString()));
+        QFile desktopFile(fileName);
+        if (desktopFile.open(QFile::WriteOnly)) {
+            desktopFile.write(data.toUtf8());
+            desktopFile.close();
+            return fileName;
+        }
+        return QString();
+    }
+
     QString desktopFileData = QString("[Desktop Entry]\n" \
                                       "Type=Link\n" \
                                       "Name=%1\n" \

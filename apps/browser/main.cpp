@@ -41,6 +41,7 @@
 #include "secureaction.h"
 #include "faviconmanager.h"
 #include "bookmarkmanager.h"
+#include "webapp.h"
 
 #ifdef HAS_BOOSTER
 #include <MDeclarativeCache>
@@ -95,6 +96,14 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
 #endif
     app->setQuitOnLastWindowClosed(false);
     app->setAttribute(Qt::AA_SynthesizeTouchForUnhandledMouseEvents, true);
+
+    if (WebApp::requested(app->arguments())) {
+        // Same names as the browser: they choose the sandbox's data dirs.
+        app->setApplicationName(QStringLiteral("browser"));
+        app->setOrganizationName(QStringLiteral("org.sailfishos"));
+        app->setQuitOnLastWindowClosed(true);
+        return WebApp::run(app.data(), view.data());
+    }
 
     BrowserService *service = new BrowserService(app.data());
     // Handle command line launch
