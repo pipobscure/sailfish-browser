@@ -88,6 +88,11 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
     QScopedPointer<QGuiApplication> app(new QGuiApplication(argc, argv));
     QScopedPointer<QQuickView> view(new QQuickView);
 #endif
+#ifdef BROWSER_QML_IMPORT_PATH
+    // A browser installed next to the system one brings its own copies of the
+    // WebView and engine QML modules; find those before the system ones.
+    view->engine()->addImportPath(QStringLiteral(BROWSER_QML_IMPORT_PATH));
+#endif
     app->setQuitOnLastWindowClosed(false);
     app->setAttribute(Qt::AA_SynthesizeTouchForUnhandledMouseEvents, true);
 
