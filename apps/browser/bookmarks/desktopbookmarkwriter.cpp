@@ -52,22 +52,6 @@ QString escapeDesktopEntryValue(const QString &value)
     return escaped;
 }
 
-// Quotes an Exec argument as the Desktop Entry Specification asks.
-QString quoteExecArgument(const QString &argument)
-{
-    QString quoted(QLatin1Char('"'));
-    for (const QChar character : argument) {
-        if (character == QLatin1Char('"') || character == QLatin1Char('`')
-                || character == QLatin1Char('$') || character == QLatin1Char('\\')) {
-            quoted.append(QLatin1Char('\\'));
-        }
-        quoted.append(character);
-    }
-    quoted.append(QLatin1Char('"'));
-    // A literal percent sign must be written as %%.
-    return quoted.replace(QLatin1Char('%'), QStringLiteral("%%"));
-}
-
 // Web apps are named after their start address, so adding a page twice
 // gives the same app. The id is also a D-Bus name element.
 QString webAppId(const QString &url)
@@ -174,32 +158,28 @@ QString DesktopBookmarkWriter::write(const QString &url, const QString &title, c
     const QUrl pageUrl(url.trimmed());
     if (pageUrl.scheme() == QLatin1String("https") || pageUrl.scheme() == QLatin1String("http")) {
         // A web page becomes an app: its own instance of the browser with
-        // its own storage and no browser chrome (see webapp.h).
-        const QString exec = QStringLiteral("/usr/bin/invoker --type=silica-qt5 -A -F %1 -- "
-                                            "/usr/bin/sailfish-browser x-webapp:%2 %3 %4")
-                .arg(quoteExecArgument(fileName), webAppId(pageUrl.toString()),
-                     quoteExecArgument(pageUrl.toString()), quoteExecArgument(title.trimmed()));
+        // its own storage and no browser chrome (see webapp.h). Its entry is
+        // a link, which the home screen can delete; the browser starts the
+        // app when it is asked to open the link.
+        const QString id = webAppId(pageUrl.toString());
         const QString data = QString("[Desktop Entry]\n"
-                                     "Type=Application\n"
+                                     "Type=Link\n"
                                      "Name=%1\n"
                                      "Icon=%2\n"
-                                     "Exec=%3\n"
+                                     "URL=%3\n"
                                      "Comment=%4\n"
-                                     "X-Browser-WebApp-Url=%5\n"
-                                     // Lets the home screen match the app's
-                                     // window by its Wayland surface class.
-                                     "X-apkd-packageName=%6\n").arg(escapedTitle,
-                                                                        escapeDesktopEntryValue(icon),
-                                                                        escapeDesktopEntryValue(exec),
-                                                                        escapedTitle,
-                                                                        escapeDesktopEntryValue(pageUrl.toString()))
-                                     .arg(WebApp::windowClassFor(WebApp::windowClassPrefix(webAppId(pageUrl.toString()))));
+                                     "X-Browser-WebApp-Url=%5\n").arg(escapedTitle,
+                                                                       escapeDesktopEntryValue(icon),
+                                                                       escapeDesktopEntryValue(WebApp::linkUrl(pageUrl, id)),
+                                                                       escapedTitle,
+                                                                       escapeDesktopEntryValue(pageUrl.toString()));
         QFile desktopFile(fileName);
         if (desktopFile.open(QFile::WriteOnly)) {
             desktopFile.write(data.toUtf8());
             desktopFile.close();
-            // The app updates its entry from the site's manifest.
-            const QString dataDir = WebApp::dataDirectory(webAppId(pageUrl.toString()));
+            // The browser finds the app's entry here, and the app updates
+            // it from the site's manifest.
+            const QString dataDir = WebApp::dataDirectory(id);
             QDir().mkpath(dataDir);
             QFile pointer(dataDir + QStringLiteral("/desktop-entry"));
             if (pointer.open(QFile::WriteOnly)) {

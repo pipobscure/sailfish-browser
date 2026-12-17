@@ -7,6 +7,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 
 class QJsonObject;
@@ -21,6 +22,11 @@ class QQuickView;
 //
 // with its own Gecko profile, its own D-Bus name and a window without browser
 // chrome. Launching the same app again activates the running instance.
+//
+// Its entry in the app grid is a link to the start page marked with
+// "#x-webapp=<id>", so the home screen can delete it like any link. The home
+// screen hands the link to the browser, which starts the app through the
+// launcher service (see WebAppLauncher) instead of opening a tab.
 class WebApp : public QObject
 {
     Q_OBJECT
@@ -63,6 +69,14 @@ public:
     // Where the browser records an app's desktop entry and the app keeps its
     // manifest and icon.
     static QString dataDirectory(const QString &id);
+    // The app grid link that starts the app.
+    static QString linkUrl(const QUrl &startUrl, const QString &id);
+    // When url is the app grid link of an installed web app, activates the
+    // app or starts it and returns true; the browser then leaves it alone.
+    static bool openLink(const QString &url);
+    // Called when the browser starts: turns app entries of older versions
+    // into links and removes the data of apps deleted from the app grid.
+    static void maintainDesktopEntries();
 
 public slots:
     // Called over D-Bus when the app is launched again.
@@ -72,7 +86,16 @@ signals:
     void activationRequested();
 
 private:
+    friend class WebAppLauncher;
+
     WebApp(const QString &id, const QUrl &startUrl, const QString &name, QObject *parent);
+    // Tries to own the app's D-Bus name; when another instance has it, asks
+    // that one to show itself and returns false.
+    static bool claim(const QString &id);
+    // Opens the app's window; the app's D-Bus name must be owned.
+    static WebApp *start(QGuiApplication *app, QQuickView *view, const QString &id,
+                         const QUrl &startUrl, const QString &name);
+    static QString desktopEntry(const QString &id);
     void applyManifest(const QJsonObject &manifest, const QUrl &manifestUrl);
     void saveIcon(const QUrl &iconUrl);
     void updateDesktopEntry(const QString &name, const QString &iconPath);
@@ -84,6 +107,35 @@ private:
     QUrl m_scope;
     QString m_dataDir;
     QNetworkAccessManager *m_network = nullptr;
+};
+
+// Started by D-Bus activation when the browser opens a web app's link, as
+//
+//   <browser> x-webapp:launch
+//
+// since the sandbox only lets the browser's launcher start it with arguments
+// matching its Exec line. The first launch call turns the process into that
+// app; it gives up the launcher name first, so the next launch starts a new
+// process.
+class WebAppLauncher : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.sailfishos.browser.webapps")
+
+public:
+    WebAppLauncher(QGuiApplication *app, QQuickView *view);
+    static QString serviceName();
+    static QString objectPath();
+
+public slots:
+    Q_SCRIPTABLE void launch(const QString &id, const QString &url, const QString &name);
+
+private:
+    QGuiApplication *m_app;
+    QQuickView *m_view;
+    QString m_id;
+    WebApp *m_webApp = nullptr;
+    QTimer m_idle;
 };
 
 #endif // WEBAPP_H

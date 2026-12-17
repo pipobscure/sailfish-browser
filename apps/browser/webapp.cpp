@@ -7,8 +7,11 @@
 #include <algorithm>
 
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
+#include <QDBusReply>
 #include <QDir>
 #include <QGuiApplication>
 #include <QQmlContext>
@@ -18,6 +21,7 @@
 #include <QStandardPaths>
 #include <QtQml>
 #include <QFileInfo>
+#include <QHash>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -33,7 +37,13 @@ namespace {
 // Not an option: the sandbox only lets the browser's launcher start it with
 // arguments matching its Exec line, "%U", which takes no options.
 const auto WebAppScheme = QStringLiteral("x-webapp:");
+const auto LaunchArgument = QStringLiteral("x-webapp:launch");
+// Marks the start page link of an app in the app grid: #x-webapp=<id>.
+const auto LinkMarker = QStringLiteral("x-webapp=");
 const auto BrowserService = QStringLiteral("org.sailfishos.browser");
+const auto WebAppInterface = QStringLiteral("org.sailfishos.browser.webapp");
+// A launch that never gets its app gives up after this long.
+const int LauncherIdleTimeout = 30000;
 
 // D-Bus name elements may contain only [A-Za-z0-9_] and must not start with a
 // digit; desktop files written by DesktopBookmarkWriter use such ids.
@@ -41,6 +51,202 @@ bool validId(const QString &id)
 {
     static const QRegularExpression pattern(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,63}$"));
     return pattern.match(id).hasMatch();
+}
+
+bool webUrl(const QUrl &url)
+{
+    return url.isValid() && (url.scheme() == QLatin1String("https") || url.scheme() == QLatin1String("http"));
+}
+
+QString webAppsDirectory()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+            + QStringLiteral("/webapps");
+}
+
+QString applicationsDirectory()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+            + QStringLiteral("/applications");
+}
+
+// The app id in an app grid link, empty when the link is not one.
+QString linkId(const QUrl &url)
+{
+    static const QRegularExpression marker(
+                QStringLiteral("(?:^|&)x-webapp=([A-Za-z_][A-Za-z0-9_]{0,63})$"));
+    if (!webUrl(url)) {
+        return QString();
+    }
+    return marker.match(url.fragment(QUrl::FullyEncoded)).captured(1);
+}
+
+QString unescapeDesktopEntryValue(const QString &value)
+{
+    QString unescaped;
+    unescaped.reserve(value.size());
+    for (int i = 0; i < value.size(); ++i) {
+        if (value.at(i) != QLatin1Char('\\') || i + 1 == value.size()) {
+            unescaped.append(value.at(i));
+            continue;
+        }
+        switch (value.at(++i).unicode()) {
+        case 's': unescaped.append(QLatin1Char(' ')); break;
+        case 'n': unescaped.append(QLatin1Char('\n')); break;
+        case 't': unescaped.append(QLatin1Char('\t')); break;
+        case 'r': unescaped.append(QLatin1Char('\r')); break;
+        default: unescaped.append(value.at(i)); break;
+        }
+    }
+    return unescaped;
+}
+
+// A key's value in the [Desktop Entry] group, unescaped.
+QString desktopEntryValue(const QStringList &lines, const QString &key)
+{
+    bool inGroup = false;
+    const QString prefix = key + QLatin1Char('=');
+    for (const QString &line : lines) {
+        if (line.startsWith(QLatin1Char('['))) {
+            inGroup = line.trimmed() == QLatin1String("[Desktop Entry]");
+        } else if (inGroup && line.startsWith(prefix)) {
+            return unescapeDesktopEntryValue(line.mid(prefix.length()));
+        }
+    }
+    return QString();
+}
+
+// The arguments of an Exec value, unquoted as the Desktop Entry
+// Specification asks.
+QStringList execArguments(const QString &exec)
+{
+    QStringList arguments;
+    QString argument;
+    bool inArgument = false;
+    bool quoted = false;
+    for (int i = 0; i < exec.size(); ++i) {
+        const QChar character = exec.at(i);
+        if (quoted) {
+            if (character == QLatin1Char('"')) {
+                quoted = false;
+            } else if (character == QLatin1Char('\\') && i + 1 < exec.size()) {
+                argument.append(exec.at(++i));
+            } else {
+                argument.append(character);
+            }
+        } else if (character == QLatin1Char('"')) {
+            quoted = true;
+            inArgument = true;
+        } else if (character == QLatin1Char(' ')) {
+            if (inArgument) {
+                arguments.append(argument);
+                argument.clear();
+                inArgument = false;
+            }
+        } else {
+            argument.append(character);
+            inArgument = true;
+        }
+    }
+    if (inArgument) {
+        arguments.append(argument);
+    }
+    for (QString &each : arguments) {
+        each.replace(QStringLiteral("%%"), QStringLiteral("%"));
+    }
+    return arguments;
+}
+
+QStringList readDesktopEntry(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QStringList();
+    }
+    return QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+}
+
+// The web app an entry in the app grid starts, if any: a link of this
+// version or an application entry of an older one.
+QString entryAppId(const QStringList &lines)
+{
+    const QString type = desktopEntryValue(lines, QStringLiteral("Type"));
+    if (type == QLatin1String("Link")) {
+        return linkId(QUrl(desktopEntryValue(lines, QStringLiteral("URL"))));
+    }
+    if (type == QLatin1String("Application")) {
+        for (const QString &argument : execArguments(desktopEntryValue(lines, QStringLiteral("Exec")))) {
+            if (argument.startsWith(WebAppScheme) && argument != LaunchArgument) {
+                const QString id = argument.mid(WebAppScheme.length());
+                return validId(id) ? id : QString();
+            }
+        }
+    }
+    return QString();
+}
+
+// Web app entries in the app grid by app id.
+QHash<QString, QString> webAppEntries()
+{
+    QHash<QString, QString> entries;
+    const QFileInfoList files = QDir(applicationsDirectory()).entryInfoList(
+                QStringList(QStringLiteral("*.desktop")), QDir::Files);
+    for (const QFileInfo &file : files) {
+        const QString id = entryAppId(readDesktopEntry(file.filePath()));
+        if (!id.isEmpty()) {
+            entries.insert(id, file.filePath());
+        }
+    }
+    return entries;
+}
+
+bool writeFile(const QString &path, const QByteArray &data)
+{
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
+}
+
+// Turns an application entry of an older version into a link. Returns false
+// when the entry is not one or could not be rewritten.
+bool migrateEntry(const QString &path, const QString &id)
+{
+    QStringList lines = readDesktopEntry(path);
+    if (desktopEntryValue(lines, QStringLiteral("Type")) != QLatin1String("Application")) {
+        return false;
+    }
+    QUrl startUrl(desktopEntryValue(lines, QStringLiteral("X-Browser-WebApp-Url")));
+    if (!webUrl(startUrl)) {
+        // <browser> x-webapp:<id> <url> [<name>]
+        const QStringList arguments = execArguments(desktopEntryValue(lines, QStringLiteral("Exec")));
+        startUrl = QUrl(arguments.value(arguments.indexOf(WebAppScheme + id) + 1));
+    }
+    if (!webUrl(startUrl)) {
+        return false;
+    }
+
+    QStringList migrated;
+    bool inGroup = false;
+    for (const QString &line : lines) {
+        if (line.startsWith(QLatin1Char('['))) {
+            inGroup = line.trimmed() == QLatin1String("[Desktop Entry]");
+        } else if (inGroup && (line.startsWith(QLatin1String("Exec="))
+                               || line.startsWith(QLatin1String("X-apkd-packageName="))
+                               || line.startsWith(QLatin1String("X-Browser-WebApp-Url=")))) {
+            continue;
+        } else if (inGroup && line.startsWith(QLatin1String("Type="))) {
+            migrated.append(QStringLiteral("Type=Link"));
+            migrated.append(QStringLiteral("URL=") + WebApp::linkUrl(startUrl, id).replace(QLatin1Char('\\'), QStringLiteral("\\\\")));
+            migrated.append(QStringLiteral("X-Browser-WebApp-Url=")
+                            + startUrl.toString().replace(QLatin1Char('\\'), QStringLiteral("\\\\")));
+            continue;
+        }
+        migrated.append(line);
+    }
+    if (!writeFile(path, migrated.join(QLatin1Char('\n')).toUtf8())) {
+        return false;
+    }
+    qInfo() << "Web app" << id << "entry" << path << "is now a link to" << startUrl;
+    return true;
 }
 }
 
@@ -84,8 +290,7 @@ WebApp::WebApp(const QString &id, const QUrl &startUrl, const QString &name, QOb
 
 QString WebApp::dataDirectory(const QString &id)
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-            + QStringLiteral("/webapps/") + id;
+    return webAppsDirectory() + QLatin1Char('/') + id;
 }
 
 namespace {
@@ -271,33 +476,14 @@ void WebApp::saveIcon(const QUrl &iconUrl)
 
 void WebApp::updateDesktopEntry(const QString &name, const QString &iconPath)
 {
-    // The browser records where it wrote the app's desktop entry; entries
-    // from older versions are found by the app's id in their Exec line.
-    QString desktopPath;
-    QFile pointer(m_dataDir + QStringLiteral("/desktop-entry"));
-    if (pointer.open(QIODevice::ReadOnly)) {
-        desktopPath = QString::fromUtf8(pointer.readAll()).trimmed();
-    } else {
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                + QStringLiteral("/applications");
-        const QByteArray marker = QStringLiteral("x-webapp:%1 ").arg(m_id).toUtf8();
-        for (const QFileInfo &entry : QDir(dir).entryInfoList(QStringList(QStringLiteral("*.desktop")), QDir::Files)) {
-            QFile candidate(entry.filePath());
-            if (candidate.open(QIODevice::ReadOnly) && candidate.readAll().contains(marker)) {
-                desktopPath = entry.filePath();
-                break;
-            }
-        }
-    }
+    const QString desktopPath = desktopEntry(m_id);
     if (desktopPath.isEmpty()) {
         return;
     }
-    QFile desktop(desktopPath);
-    if (!desktop.open(QIODevice::ReadOnly)) {
+    QStringList lines = readDesktopEntry(desktopPath);
+    if (lines.isEmpty()) {
         return;
     }
-    QStringList lines = QString::fromUtf8(desktop.readAll()).split(QLatin1Char('\n'));
-    desktop.close();
 
     bool changed = false;
     for (QString &line : lines) {
@@ -368,30 +554,129 @@ void WebApp::activate()
     emit activationRequested();
 }
 
-int WebApp::run(QGuiApplication *app, QQuickView *view)
+QString WebApp::linkUrl(const QUrl &startUrl, const QString &id)
 {
-    const QStringList arguments = app->arguments();
-    const QString id = arguments.value(1).mid(WebAppScheme.length());
-    const QUrl startUrl(arguments.value(2));
-    const QString name = arguments.value(3);
-    if (!validId(id) || !startUrl.isValid()
-            || (startUrl.scheme() != QLatin1String("https") && startUrl.scheme() != QLatin1String("http"))) {
-        qWarning() << "Usage:" << arguments.value(0) << WebAppScheme + QStringLiteral("<id>") << "<url> [<name>]";
-        return 1;
+    // Another browser opening the link just shows the start page.
+    QUrl link(startUrl);
+    const QString fragment = startUrl.fragment(QUrl::FullyEncoded);
+    link.setFragment((fragment.isEmpty() ? QString() : fragment + QLatin1Char('&')) + LinkMarker + id,
+                     QUrl::TolerantMode);
+    return link.toString(QUrl::FullyEncoded);
+}
+
+QString WebApp::desktopEntry(const QString &id)
+{
+    // The browser records where it wrote the app's desktop entry; entries
+    // from older versions, and another entry of an app added twice, are
+    // found by the app's id.
+    QFile pointer(dataDirectory(id) + QStringLiteral("/desktop-entry"));
+    if (pointer.open(QIODevice::ReadOnly)) {
+        const QString path = QString::fromUtf8(pointer.readAll()).trimmed();
+        if (QFileInfo::exists(path)) {
+            return path;
+        }
+    }
+    return webAppEntries().value(id);
+}
+
+bool WebApp::openLink(const QString &url)
+{
+    const QString id = linkId(QUrl(url));
+    if (id.isEmpty() || !QFileInfo(dataDirectory(id)).isDir()) {
+        return false;
+    }
+    // The app starts where its entry says, whatever else the link holds.
+    const QStringList entry = readDesktopEntry(desktopEntry(id));
+    const QUrl startUrl(desktopEntryValue(entry, QStringLiteral("X-Browser-WebApp-Url")));
+    if (linkId(QUrl(desktopEntryValue(entry, QStringLiteral("URL")))) != id || !webUrl(startUrl)) {
+        return false;
+    }
+    const QString name = desktopEntryValue(entry, QStringLiteral("Name"));
+
+    // A running app shows itself; otherwise the launcher starts it.
+    qInfo() << "Opening web app" << id;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusPendingCallWatcher *activation = new QDBusPendingCallWatcher(bus.asyncCall(
+                QDBusMessage::createMethodCall(serviceName(id), QStringLiteral("/"),
+                                               WebAppInterface, QStringLiteral("activate"))));
+    QObject::connect(activation, &QDBusPendingCallWatcher::finished, [=](QDBusPendingCallWatcher *call) {
+        call->deleteLater();
+        if (!call->isError()) {
+            return;
+        }
+        QDBusMessage launch = QDBusMessage::createMethodCall(
+                    WebAppLauncher::serviceName(), WebAppLauncher::objectPath(),
+                    WebAppLauncher::serviceName(), QStringLiteral("launch"));
+        launch.setArguments(QVariantList() << id << startUrl.toString() << name);
+        QDBusPendingCallWatcher *launched = new QDBusPendingCallWatcher(bus.asyncCall(launch));
+        QObject::connect(launched, &QDBusPendingCallWatcher::finished, [id](QDBusPendingCallWatcher *call) {
+            call->deleteLater();
+            if (call->isError()) {
+                qWarning() << "Could not start web app" << id << call->error().message();
+            }
+        });
+    });
+    return true;
+}
+
+void WebApp::maintainDesktopEntries()
+{
+    QHash<QString, QString> entries = webAppEntries();
+    for (auto entry = entries.cbegin(); entry != entries.cend(); ++entry) {
+        // Application entries of older versions cannot be deleted from the
+        // app grid.
+        migrateEntry(entry.value(), entry.key());
+
+        // Links are found through the app's data, which the link needs.
+        const QString dataDir = dataDirectory(entry.key());
+        const QString pointer = dataDir + QStringLiteral("/desktop-entry");
+        QFile recorded(pointer);
+        if (!recorded.open(QIODevice::ReadOnly) || QString::fromUtf8(recorded.readAll()).trimmed() != entry.value()) {
+            QDir().mkpath(dataDir);
+            writeFile(pointer, entry.value().toUtf8());
+        }
     }
 
+    // An app deleted from the app grid leaves its data behind; remove it
+    // unless the app is still running. Never when the entries could not be
+    // looked at.
+    if (!QFileInfo(applicationsDirectory()).isDir() || !QFileInfo(applicationsDirectory()).isReadable()) {
+        return;
+    }
+    QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
+    QDir apps(webAppsDirectory());
+    for (const QString &id : apps.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (!validId(id) || entries.contains(id) || !desktopEntry(id).isEmpty()) {
+            continue;
+        }
+        const QDBusReply<bool> running = bus ? bus->isServiceRegistered(serviceName(id)) : QDBusReply<bool>();
+        if (!running.isValid() || running.value()) {
+            continue;
+        }
+        qInfo() << "Removing the data of deleted web app" << id;
+        QDir(apps.filePath(id)).removeRecursively();
+    }
+}
+
+bool WebApp::claim(const QString &id)
+{
     // One instance per app: hand a second launch to the running one.
     QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.registerService(serviceName(id))) {
-        QDBusMessage message = QDBusMessage::createMethodCall(
-                    serviceName(id), QStringLiteral("/"),
-                    QStringLiteral("org.sailfishos.browser.webapp"), QStringLiteral("activate"));
-        bus.call(message, QDBus::NoBlock);
-        return 0;
+    if (bus.registerService(serviceName(id))) {
+        return true;
     }
+    QDBusMessage message = QDBusMessage::createMethodCall(
+                serviceName(id), QStringLiteral("/"), WebAppInterface, QStringLiteral("activate"));
+    bus.call(message, QDBus::NoBlock);
+    return false;
+}
 
+WebApp *WebApp::start(QGuiApplication *app, QQuickView *view, const QString &id,
+                      const QUrl &startUrl, const QString &name)
+{
     WebApp *webApp = new WebApp(id, startUrl, name, app);
-    bus.registerObject(QStringLiteral("/"), webApp, QDBusConnection::ExportScriptableSlots);
+    QDBusConnection::sessionBus().registerObject(QStringLiteral("/"), webApp,
+                                                 QDBusConnection::ExportScriptableSlots);
 
     // Each app keeps its own Gecko profile: a profile can only be used by one
     // engine at a time, and an app's storage, service workers and caches
@@ -413,5 +698,99 @@ int WebApp::run(QGuiApplication *app, QQuickView *view)
     view->setSource(QUrl::fromLocalFile(QStringLiteral(DEPLOYMENT_PATH "webapp.qml")));
     view->showFullScreen();
     webApp->discoverManifest();
+    return webApp;
+}
+
+int WebApp::run(QGuiApplication *app, QQuickView *view)
+{
+    const QStringList arguments = app->arguments();
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (arguments.value(1) == LaunchArgument) {
+        WebAppLauncher *launcher = new WebAppLauncher(app, view);
+        // The object first: D-Bus delivers the launch call as soon as the
+        // name is ours.
+        if (!bus.registerObject(WebAppLauncher::objectPath(), launcher, QDBusConnection::ExportScriptableSlots)
+                || !bus.registerService(WebAppLauncher::serviceName())) {
+            qWarning() << "Web app launcher could not register" << WebAppLauncher::serviceName();
+            return 1;
+        }
+        return app->exec();
+    }
+
+    const QString id = arguments.value(1).mid(WebAppScheme.length());
+    const QUrl startUrl(arguments.value(2));
+    const QString name = arguments.value(3);
+    if (!validId(id) || !webUrl(startUrl)) {
+        qWarning() << "Usage:" << arguments.value(0) << WebAppScheme + QStringLiteral("<id>") << "<url> [<name>]";
+        return 1;
+    }
+
+    if (!claim(id)) {
+        return 0;
+    }
+    start(app, view, id, startUrl, name);
     return app->exec();
+}
+
+WebAppLauncher::WebAppLauncher(QGuiApplication *app, QQuickView *view)
+    : QObject(app)
+    , m_app(app)
+    , m_view(view)
+{
+    // Started by hand, or the caller went away.
+    m_idle.setSingleShot(true);
+    connect(&m_idle, &QTimer::timeout, app, &QCoreApplication::quit);
+    m_idle.start(LauncherIdleTimeout);
+}
+
+QString WebAppLauncher::serviceName()
+{
+    return BrowserService + QStringLiteral(".webapps");
+}
+
+QString WebAppLauncher::objectPath()
+{
+    return QStringLiteral("/launcher");
+}
+
+void WebAppLauncher::launch(const QString &id, const QString &url, const QString &name)
+{
+    const QUrl startUrl(url);
+    if (!validId(id) || !webUrl(startUrl)) {
+        qWarning() << "Web app launcher got an invalid app" << id << url;
+        return;
+    }
+
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!m_id.isEmpty()) {
+        // Calls queued for the launcher before it gave up its name reach
+        // this process although it became an app: show this one, pass the
+        // others on to a new launcher.
+        if (id == m_id) {
+            if (m_webApp) {
+                m_webApp->activate();
+            }
+        } else {
+            QDBusMessage forward = QDBusMessage::createMethodCall(
+                        serviceName(), objectPath(), serviceName(), QStringLiteral("launch"));
+            forward.setArguments(QVariantList() << id << url << name);
+            bus.call(forward, QDBus::NoBlock);
+        }
+        return;
+    }
+
+    m_idle.stop();
+    if (!WebApp::claim(id)) {
+        // Already running; it has been asked to show itself.
+        QTimer::singleShot(0, m_app, &QCoreApplication::quit);
+        return;
+    }
+    m_id = id;
+    // The next launch needs a launcher of its own.
+    bus.unregisterService(serviceName());
+    qInfo() << "Web app launcher starts" << id;
+    // Not while the launch call is being answered.
+    QTimer::singleShot(0, this, [this, startUrl, name]() {
+        m_webApp = WebApp::start(m_app, m_view, m_id, startUrl, name);
+    });
 }

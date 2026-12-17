@@ -18,6 +18,7 @@
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
+#include <QTimer>
 
 #include "browser.h"
 // Registered QML types
@@ -192,8 +193,15 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
     qmlRegisterSingletonType<SearchEngineModel>(uri, 1, 0, "SearchEngineModel", search_model_factory);
 
     Browser *browser = new Browser(view.data(), DEPLOYMENT_PATH, app.data());
+    // A web app's link from the app grid starts the app without showing the
+    // browser, which may have been started just to open the link.
+    auto openUrl = [browser](const QString &url) {
+        if (!WebApp::openLink(url)) {
+            browser->openUrl(url);
+        }
+    };
     browser->connect(service, &BrowserService::openUrlRequested,
-                     browser, &Browser::openUrl);
+                     browser, openUrl);
     browser->connect(service, &BrowserService::activateNewTabViewRequested,
                      browser, &Browser::openNewTabView);
     browser->connect(service, &BrowserService::dumpMemoryInfoRequested,
@@ -201,7 +209,7 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
 
     if (uiService) {
         browser->connect(uiService, &BrowserUIService::openUrlRequested,
-                        browser, &Browser::openUrl);
+                        browser, openUrl);
         browser->connect(uiService, &BrowserUIService::openSettingsRequested,
                         browser, &Browser::openSettings);
         browser->connect(uiService, &BrowserUIService::activateNewTabViewRequested,
@@ -214,6 +222,10 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
                      browser, &Browser::cancelDownload);
     browser->connect(service, &BrowserService::restartTransferRequested,
                      browser, &Browser::restartDownload);
-    browser->load();
+    // Started with a web app's link: start the app, keep the browser hidden.
+    if (app->arguments().count() < 2 || !WebApp::openLink(app->arguments().last())) {
+        browser->load();
+    }
+    QTimer::singleShot(0, &WebApp::maintainDesktopEntries);
     return app->exec();
 }
