@@ -43,6 +43,7 @@
 #include "faviconmanager.h"
 #include "bookmarkmanager.h"
 #include "webapp.h"
+#include "browserbranding.h"
 
 #ifdef HAS_BOOSTER
 #include <MDeclarativeCache>
@@ -152,8 +153,19 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
     translator.load(QLocale(), "sailfish-browser", "-", translationPath);
     qApp->installTranslator(&translator);
 
+#ifdef BROWSER_APP_NAME
+    const QString appName = QStringLiteral(BROWSER_APP_NAME);
+    // Label the covers, which otherwise look like the system browser's.
+    const QString coverLabel = appName;
+#else
     //% "Browser"
-    view->setTitle(qtTrId("sailfish-browser-ap-name"));
+    const QString appName = qtTrId("sailfish-browser-ap-name");
+    const QString coverLabel;
+#endif
+    view->setTitle(appName);
+    view->rootContext()->setContextProperty(QStringLiteral("browserIcon"),
+                                            QStringLiteral(BROWSER_APP_ICON));
+    view->rootContext()->setContextProperty(QStringLiteral("browserCoverLabel"), coverLabel);
 
     app->setApplicationName(QStringLiteral("browser"));
     app->setOrganizationName(QStringLiteral("org.sailfishos"));

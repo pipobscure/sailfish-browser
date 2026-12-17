@@ -53,6 +53,35 @@ BrowserWindow {
                     verticalAlignment: Image.AlignTop
                 }
             }
+            // A browser installed next to the system one names itself here.
+            Rectangle {
+                visible: browserCoverLabel !== ""
+                anchors {
+                    left: parent.left
+                    right: parent.right
+                    bottom: parent.bottom
+                }
+                height: coverLabel.height + 2 * Theme.paddingLarge
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "transparent" }
+                    GradientStop { position: 1.0; color: Theme.rgba("black", 0.7) }
+                }
+
+                Label {
+                    id: coverLabel
+                    x: Theme.paddingMedium
+                    width: parent.width - 2 * Theme.paddingMedium
+                    anchors {
+                        bottom: parent.bottom
+                        bottomMargin: Theme.paddingMedium
+                    }
+                    horizontalAlignment: Text.AlignHCenter
+                    truncationMode: TruncationMode.Fade
+                    color: "white"
+                    font.pixelSize: Theme.fontSizeSmall
+                    text: browserCoverLabel
+                }
+            }
         }
     }
 

@@ -10,6 +10,7 @@
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "downloadmanager.h"
+#include "browserbranding.h"
 #include "browserpaths.h"
 #include "logging.h"
 
@@ -95,8 +96,8 @@ void DownloadManager::recvObserve(const QString message, const QVariant data)
         QStringList callback;
         callback << browserInterface << QLatin1Literal("/") << browserInterface;
         QDBusPendingReply<int> reply = m_transferClient->createDownload(dataMap.value("displayName").toString(),
-                                                                        QString("image://theme/icon-launcher-browser"),
-                                                                        QString("image://theme/icon-launcher-browser"),
+                                                                        QStringLiteral(BROWSER_APP_ICON),
+                                                                        QStringLiteral(BROWSER_APP_ICON),
                                                                         targetPath,
                                                                         dataMap.value("mimeType").toString(),
                                                                         dataMap.value("size").toULongLong(),

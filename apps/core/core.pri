@@ -24,6 +24,7 @@ SOURCES += \
 HEADERS += \
     $$PWD/browser.h \
     $$PWD/browser_p.h \
+    $$PWD/browserbranding.h \
     $$PWD/closeeventfilter.h \
     $$PWD/datafetcher.h \
     $$PWD/declarativewebcontainer.h \
