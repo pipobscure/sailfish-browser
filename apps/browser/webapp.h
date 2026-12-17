@@ -32,6 +32,14 @@ public:
     static bool requested(const QStringList &arguments);
     // Runs the web app until it quits and returns the exit code.
     static int run(QGuiApplication *app, QQuickView *view);
+    // The home screen tells apart windows of the same binary by their
+    // Wayland surface class, matched against X-apkd-packageName of the
+    // desktop entry. Must be called before the window is shown; returns the
+    // class, which is <prefix>.<executable base name>.
+    static QString useWindowClass(const QString &prefix);
+    static QString windowClassFor(const QString &prefix);
+    static QString browserWindowClassPrefix();
+    static QString windowClassPrefix(const QString &id) { return serviceName(id); }
 
     QString appId() const { return m_id; }
     QString name() const { return m_name; }

@@ -104,6 +104,7 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
         app->setQuitOnLastWindowClosed(true);
         return WebApp::run(app.data(), view.data());
     }
+    qInfo() << "Browser window class" << WebApp::useWindowClass(WebApp::browserWindowClassPrefix());
 
     BrowserService *service = new BrowserService(app.data());
     // Handle command line launch

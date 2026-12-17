@@ -18,6 +18,7 @@
 #include "browserpaths.h"
 #include "faviconmanager.h"
 #include "datafetcher.h"
+#include "../webapp.h"
 
 static bool dbw_testMode = false;
 
@@ -184,11 +185,15 @@ QString DesktopBookmarkWriter::write(const QString &url, const QString &title, c
                                      "Icon=%2\n"
                                      "Exec=%3\n"
                                      "Comment=%4\n"
-                                     "X-Browser-WebApp-Url=%5\n").arg(escapedTitle,
+                                     "X-Browser-WebApp-Url=%5\n"
+                                     // Lets the home screen match the app's
+                                     // window by its Wayland surface class.
+                                     "X-apkd-packageName=%6\n").arg(escapedTitle,
                                                                         escapeDesktopEntryValue(icon),
                                                                         escapeDesktopEntryValue(exec),
                                                                         escapedTitle,
-                                                                        escapeDesktopEntryValue(pageUrl.toString()));
+                                                                        escapeDesktopEntryValue(pageUrl.toString()))
+                                     .arg(WebApp::windowClassFor(WebApp::windowClassPrefix(webAppId(pageUrl.toString()))));
         QFile desktopFile(fileName);
         if (desktopFile.open(QFile::WriteOnly)) {
             desktopFile.write(data.toUtf8());

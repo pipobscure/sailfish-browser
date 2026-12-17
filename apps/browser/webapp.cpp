@@ -4,6 +4,8 @@
 
 #include "webapp.h"
 
+#include <algorithm>
+
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
@@ -15,6 +17,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QtQml>
+#include <QFileInfo>
 
 #include <webengine.h>
 #include <webenginesettings.h>
@@ -44,6 +47,11 @@ QString WebApp::serviceName(const QString &id)
     return BrowserService + QStringLiteral(".webapp.") + id;
 }
 
+QString WebApp::browserWindowClassPrefix()
+{
+    return BrowserService;
+}
+
 WebApp::WebApp(const QString &id, const QUrl &startUrl, const QString &name, QObject *parent)
     : QObject(parent)
     , m_id(id)
@@ -64,10 +72,11 @@ bool WebApp::inScope(const QUrl &url) const
             || url.scheme() == QLatin1String("blob")) {
         return true;
     }
+    const QString path = url.path().isEmpty() ? QStringLiteral("/") : url.path();
     return url.scheme() == m_scope.scheme()
             && url.host() == m_scope.host()
             && url.port() == m_scope.port()
-            && url.path().startsWith(m_scope.path());
+            && path.startsWith(m_scope.path());
 }
 
 void WebApp::openExternally(const QUrl &url) const
@@ -77,6 +86,23 @@ void WebApp::openExternally(const QUrl &url) const
                 BrowserService, QStringLiteral("/"), BrowserService, QStringLiteral("openUrl"));
     message.setArguments(QVariantList() << QStringList(url.toString()));
     QDBusConnection::sessionBus().asyncCall(message);
+}
+
+QString WebApp::useWindowClass(const QString &prefix)
+{
+    // Qt names the Wayland surface class (xdg app_id) after the reversed
+    // organization domain followed by the executable's base name. The domain
+    // has no other use on Linux.
+    QStringList domain = prefix.split(QLatin1Char('.'), QString::SkipEmptyParts);
+    std::reverse(domain.begin(), domain.end());
+    QCoreApplication::setOrganizationDomain(domain.join(QLatin1Char('.')));
+    return windowClassFor(prefix);
+}
+
+QString WebApp::windowClassFor(const QString &prefix)
+{
+    return prefix + QLatin1Char('.')
+            + QFileInfo(QCoreApplication::applicationFilePath()).baseName();
 }
 
 void WebApp::activate()
@@ -125,6 +151,7 @@ int WebApp::run(QGuiApplication *app, QQuickView *view)
     });
 
     view->setTitle(webApp->name());
+    qInfo() << "Web app window class" << useWindowClass(windowClassPrefix(id));
     view->rootContext()->setContextProperty(QStringLiteral("WebApp"), webApp);
     view->setSource(QUrl::fromLocalFile(QStringLiteral(DEPLOYMENT_PATH "webapp.qml")));
     view->showFullScreen();
