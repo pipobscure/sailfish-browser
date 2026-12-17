@@ -43,6 +43,8 @@
 #include "faviconmanager.h"
 #include "bookmarkmanager.h"
 #include "webapp.h"
+
+#include <webengine.h>
 #include "browserbranding.h"
 
 #ifdef HAS_BOOSTER
@@ -205,10 +207,39 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
     qmlRegisterSingletonType<SearchEngineModel>(uri, 1, 0, "SearchEngineModel", search_model_factory);
 
     Browser *browser = new Browser(view.data(), DEPLOYMENT_PATH, app.data());
+
+    // A browser started only to hand a web app's link to the app quits again:
+    // the home screen would otherwise show its window as a running browser.
+    static bool browserShown = false;
+    QObject::connect(view.data(), &QWindow::visibleChanged, [](bool visible) {
+        browserShown = browserShown || visible;
+    });
+    auto quitIfOnlyForLink = []() {
+        QTimer::singleShot(3000, qApp, []() {
+            if (browserShown) {
+                return;
+            }
+            qInfo() << "Browser was started only for a web app: quitting";
+            SailfishOS::WebEngine *engine = SailfishOS::WebEngine::instance();
+            QObject::connect(engine, &SailfishOS::WebEngine::contextDestroyed, qApp, []() { qApp->exit(); });
+            if (engine->isInitialized()) {
+                engine->stopEmbedding();
+            } else {
+                QObject::connect(engine, &SailfishOS::WebEngine::initialized, engine, [engine]() {
+                    engine->stopEmbedding();
+                });
+            }
+            // Like closing the browser: do not linger if the engine hangs.
+            QTimer::singleShot(15000, qApp, []() { qApp->exit(); });
+        });
+    };
+
     // A web app's link from the app grid starts the app without showing the
     // browser, which may have been started just to open the link.
-    auto openUrl = [browser](const QString &url) {
-        if (!WebApp::openLink(url)) {
+    auto openUrl = [browser, quitIfOnlyForLink](const QString &url) {
+        if (WebApp::openLink(url)) {
+            quitIfOnlyForLink();
+        } else {
             browser->openUrl(url);
         }
     };
@@ -237,7 +268,9 @@ Q_DECL_EXPORT int main(int argc, char *argv[])
     browser->connect(service, &BrowserService::restartTransferRequested,
                      browser, &Browser::restartDownload);
     // Started with a web app's link: start the app, keep the browser hidden.
-    if (app->arguments().count() < 2 || !WebApp::openLink(app->arguments().last())) {
+    if (app->arguments().count() >= 2 && WebApp::openLink(app->arguments().last())) {
+        quitIfOnlyForLink();
+    } else {
         browser->load();
     }
     QTimer::singleShot(0, &WebApp::maintainDesktopEntries);

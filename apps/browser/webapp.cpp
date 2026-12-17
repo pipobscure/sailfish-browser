@@ -210,11 +210,12 @@ bool writeFile(const QString &path, const QByteArray &data)
 
 // Turns an application entry of an older version into a link. Returns false
 // when the entry is not one or could not be rewritten.
-bool migrateEntry(const QString &path, const QString &id)
+// Returns the path of the new link entry, or an empty string.
+QString migrateEntry(const QString &path, const QString &id)
 {
     QStringList lines = readDesktopEntry(path);
     if (desktopEntryValue(lines, QStringLiteral("Type")) != QLatin1String("Application")) {
-        return false;
+        return QString();
     }
     QUrl startUrl(desktopEntryValue(lines, QStringLiteral("X-Browser-WebApp-Url")));
     if (!webUrl(startUrl)) {
@@ -223,7 +224,7 @@ bool migrateEntry(const QString &path, const QString &id)
         startUrl = QUrl(arguments.value(arguments.indexOf(WebAppScheme + id) + 1));
     }
     if (!webUrl(startUrl)) {
-        return false;
+        return QString();
     }
 
     QStringList migrated;
@@ -244,11 +245,16 @@ bool migrateEntry(const QString &path, const QString &id)
         }
         migrated.append(line);
     }
-    if (!writeFile(path, migrated.join(QLatin1Char('\n')).toUtf8())) {
-        return false;
+    // Under a new name: the home screen keeps the type of an entry it has
+    // seen, and refuses to launch an application entry that became a link.
+    QString linkPath = path;
+    linkPath.replace(QRegularExpression(QStringLiteral("\\.desktop$")), QStringLiteral("-link.desktop"));
+    if (linkPath == path || !writeFile(linkPath, migrated.join(QLatin1Char('\n')).toUtf8())) {
+        return QString();
     }
-    qInfo() << "Web app" << id << "entry" << path << "is now a link to" << startUrl;
-    return true;
+    QFile::remove(path);
+    qInfo() << "Web app" << id << "entry" << linkPath << "is now a link to" << startUrl;
+    return linkPath;
 }
 }
 
@@ -686,21 +692,39 @@ bool WebApp::openLink(const QString &url)
     return true;
 }
 
+// The last guard before an app's data, its logins included, is deleted:
+// keep it while any desktop entry mentions the app at all, whatever its form.
+static bool mentionedInEntries(const QString &id)
+{
+    const QByteArray needle = id.toUtf8();
+    QDir dir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+             + QStringLiteral("/applications"));
+    for (const QFileInfo &entry : dir.entryInfoList(QStringList(QStringLiteral("*.desktop")), QDir::Files)) {
+        QFile file(entry.filePath());
+        if (!file.open(QIODevice::ReadOnly) || file.readAll().contains(needle)) {
+            // Unreadable counts as mentioning it.
+            return true;
+        }
+    }
+    return false;
+}
+
 void WebApp::maintainDesktopEntries()
 {
     QHash<QString, QString> entries = webAppEntries();
     for (auto entry = entries.cbegin(); entry != entries.cend(); ++entry) {
         // Application entries of older versions cannot be deleted from the
         // app grid.
-        migrateEntry(entry.value(), entry.key());
+        const QString migrated = migrateEntry(entry.value(), entry.key());
+        const QString path = migrated.isEmpty() ? entry.value() : migrated;
 
         // Links are found through the app's data, which the link needs.
         const QString dataDir = dataDirectory(entry.key());
         const QString pointer = dataDir + QStringLiteral("/desktop-entry");
         QFile recorded(pointer);
-        if (!recorded.open(QIODevice::ReadOnly) || QString::fromUtf8(recorded.readAll()).trimmed() != entry.value()) {
+        if (!recorded.open(QIODevice::ReadOnly) || QString::fromUtf8(recorded.readAll()).trimmed() != path) {
             QDir().mkpath(dataDir);
-            writeFile(pointer, entry.value().toUtf8());
+            writeFile(pointer, path.toUtf8());
         }
     }
 
@@ -713,7 +737,8 @@ void WebApp::maintainDesktopEntries()
     QDBusConnectionInterface *bus = QDBusConnection::sessionBus().interface();
     QDir apps(webAppsDirectory());
     for (const QString &id : apps.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        if (!validId(id) || entries.contains(id) || !desktopEntry(id).isEmpty()) {
+        if (!validId(id) || entries.contains(id) || !desktopEntry(id).isEmpty()
+                || mentionedInEntries(id)) {
             continue;
         }
         const QDBusReply<bool> running = bus ? bus->isServiceRegistered(serviceName(id)) : QDBusReply<bool>();
