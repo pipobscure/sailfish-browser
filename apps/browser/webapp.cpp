@@ -50,6 +50,9 @@ const auto BrowserService = QStringLiteral("org.sailfishos.browser");
 const auto WebAppInterface = QStringLiteral("org.sailfishos.browser.webapp");
 // A launch that never gets its app gives up after this long.
 const int LauncherIdleTimeout = 30000;
+// The zoom range of desktop Firefox.
+const qreal MinimumZoom = 0.3;
+const qreal MaximumZoom = 5;
 
 // D-Bus name elements may contain only [A-Za-z0-9_] and must not start with a
 // digit; desktop files written by DesktopBookmarkWriter use such ids.
@@ -300,6 +303,12 @@ WebApp::WebApp(const QString &id, const QUrl &startUrl, const QString &name, QOb
                       QUrl(saved.value(QStringLiteral("url")).toString()));
     }
     loadIcon();
+
+    QFile settings(settingsPath());
+    if (settings.open(QIODevice::ReadOnly)) {
+        const QJsonObject saved = QJsonDocument::fromJson(settings.readAll()).object();
+        m_zoom = qBound(MinimumZoom, saved.value(QStringLiteral("zoom")).toDouble(1), MaximumZoom);
+    }
 }
 
 QString WebApp::dataDirectory(const QString &id)
@@ -390,6 +399,30 @@ void WebApp::setName(const QString &name)
     if (m_name != name) {
         m_name = name;
         emit nameChanged();
+    }
+}
+
+QString WebApp::settingsPath() const
+{
+    return m_dataDir + QStringLiteral("/settings.json");
+}
+
+void WebApp::setZoom(qreal zoom)
+{
+    zoom = qBound(MinimumZoom, zoom, MaximumZoom);
+    if (qFuzzyCompare(m_zoom, zoom)) {
+        return;
+    }
+    m_zoom = zoom;
+    emit zoomChanged();
+
+    QJsonObject settings;
+    settings.insert(QStringLiteral("zoom"), m_zoom);
+    QSaveFile file(settingsPath());
+    if (!file.open(QIODevice::WriteOnly)
+            || file.write(QJsonDocument(settings).toJson()) < 0
+            || !file.commit()) {
+        qWarning() << "Cannot save the web app's settings to" << file.fileName();
     }
 }
 

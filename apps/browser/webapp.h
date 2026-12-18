@@ -48,6 +48,8 @@ class WebApp : public QObject
     // otherwise show with the browser's icon.
     Q_PROPERTY(QString iconPath READ iconPath NOTIFY iconPathChanged)
     Q_PROPERTY(QString serviceName READ ownServiceName CONSTANT)
+    // The page's zoom as desktop Firefox's (1 is 100 %), kept for the app.
+    Q_PROPERTY(qreal zoom READ zoom WRITE setZoom NOTIFY zoomChanged)
 
 public:
     // Returns true when the arguments ask for a web app.
@@ -67,6 +69,8 @@ public:
     QUrl icon() const { return m_icon; }
     QString iconPath() const;
     QString ownServiceName() const { return serviceName(m_id); }
+    qreal zoom() const { return m_zoom; }
+    void setZoom(qreal zoom);
 
     // Whether a navigation to url stays inside the app.
     Q_INVOKABLE bool inScope(const QUrl &url) const;
@@ -110,6 +114,7 @@ signals:
     void iconChanged();
     void notificationActivated(const QString &name, const QString &action, const QString &origin);
     void iconPathChanged();
+    void zoomChanged();
 
 private:
     friend class WebAppLauncher;
@@ -128,12 +133,14 @@ private:
     QString desktopEntryPath() const;
     void setName(const QString &name);
     void loadIcon();
+    QString settingsPath() const;
 
     QString m_id;
     QString m_name;
     QUrl m_startUrl;
     QUrl m_scope;
     QUrl m_icon;
+    qreal m_zoom = 1;
     QString m_dataDir;
     QNetworkAccessManager *m_network = nullptr;
 };

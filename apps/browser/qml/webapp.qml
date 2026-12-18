@@ -217,7 +217,91 @@ ApplicationWindow {
 
     initialPage: Component {
         WebViewPage {
+            id: appPage
+
+            // In portrait the camera covers the middle of the top edge, so
+            // the page starts below it. The strip beside the camera holds
+            // the page's zoom. Silica keeps pages clear of the camera in
+            // landscape itself.
+            readonly property int cutoutHeight: Math.max(0, Screen.topCutout.y + Screen.topCutout.height)
+            readonly property bool cutoutAbove: orientation === Orientation.Portrait && cutoutHeight > 0
+            readonly property bool cutoutBelow: orientation === Orientation.PortraitInverted && cutoutHeight > 0
+
             allowedOrientations: Orientation.All
+
+            SilicaItem {
+                id: cutoutStrip
+
+                // The zoom steps of desktop Firefox.
+                readonly property var zoomSteps: [0.3, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.2, 1.33, 1.5, 1.7, 2, 2.4, 3, 4, 5]
+                // The camera's edges, as seen in this orientation.
+                readonly property int cameraLeft: appPage.cutoutBelow
+                                                  ? width - Screen.topCutout.x - Screen.topCutout.width
+                                                  : Screen.topCutout.x
+                readonly property int cameraRight: cameraLeft + Screen.topCutout.width
+
+                function zoomBy(direction) {
+                    var zoom = WebApp.zoom
+                    var steps = direction > 0 ? zoomSteps : zoomSteps.slice().reverse()
+                    for (var i = 0; i < steps.length; ++i) {
+                        if (direction > 0 ? steps[i] > zoom + 0.001 : steps[i] < zoom - 0.001) {
+                            WebApp.zoom = steps[i]
+                            return
+                        }
+                    }
+                }
+
+                visible: appPage.cutoutAbove || appPage.cutoutBelow
+                width: parent.width
+                height: appPage.cutoutHeight
+                y: appPage.cutoutBelow ? parent.height - height : 0
+                // As black as the camera, whatever the ambience.
+                palette.colorScheme: Theme.LightOnDark
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: "black"
+                }
+
+                IconButton {
+                    id: zoomOutButton
+
+                    width: Math.min(Theme.itemSizeMedium, cutoutStrip.cameraLeft / 2)
+                    height: parent.height
+                    icon.source: "image://theme/icon-m-remove"
+                    icon.sourceSize: Qt.size(Theme.iconSizeSmall, Theme.iconSizeSmall)
+                    enabled: WebApp.zoom > cutoutStrip.zoomSteps[0] + 0.001
+                    onClicked: cutoutStrip.zoomBy(-1)
+                }
+
+                // Tapping the zoom goes back to 100 %.
+                BackgroundItem {
+                    x: zoomOutButton.width
+                    width: cutoutStrip.cameraLeft - x
+                    height: parent.height
+                    enabled: Math.abs(WebApp.zoom - 1) > 0.001
+                    onClicked: WebApp.zoom = 1
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: Math.round(WebApp.zoom * 100) + " %"
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: parent.enabled ? (parent.highlighted ? cutoutStrip.palette.highlightColor
+                                                                    : cutoutStrip.palette.primaryColor)
+                                              : cutoutStrip.palette.secondaryColor
+                    }
+                }
+
+                IconButton {
+                    x: parent.width - width
+                    width: Math.min(Theme.itemSizeMedium, (parent.width - cutoutStrip.cameraRight) / 2)
+                    height: parent.height
+                    icon.source: "image://theme/icon-m-add"
+                    icon.sourceSize: Qt.size(Theme.iconSizeSmall, Theme.iconSizeSmall)
+                    enabled: WebApp.zoom < cutoutStrip.zoomSteps[cutoutStrip.zoomSteps.length - 1] - 0.001
+                    onClicked: cutoutStrip.zoomBy(1)
+                }
+            }
 
             // There is no back key and no toolbar: swiping the page to the
             // right goes back in the page's history, the way the page stack
@@ -243,7 +327,11 @@ ApplicationWindow {
                     returnAnimation.restart()
                 }
 
-                anchors.fill: parent
+                anchors {
+                    fill: parent
+                    topMargin: appPage.cutoutAbove ? appPage.cutoutHeight : 0
+                    bottomMargin: appPage.cutoutBelow ? appPage.cutoutHeight : 0
+                }
                 contentWidth: 2 * width
                 contentHeight: height
                 flickableDirection: Flickable.HorizontalFlick
@@ -310,6 +398,14 @@ ApplicationWindow {
                         // Reports the page's icon (embed:pageMetadata).
                         loadFrameScript(Qt.resolvedUrl("shared/PageMetadata.js"))
                         addMessageListener("embed:pageMetadata")
+                        // Zooms the page as WebApp.zoom says.
+                        loadFrameScript(Qt.resolvedUrl("shared/PageZoom.js"))
+                        addMessageListener("embed:fullZoomWanted")
+                        sendZoom()
+                    }
+
+                    function sendZoom() {
+                        sendAsyncMessage("embed:fullZoom", { "zoom": WebApp.zoom })
                     }
                     Component.onDestruction: window.webView = null
 
@@ -343,9 +439,16 @@ ApplicationWindow {
                 }
 
                 Connections {
+                    target: WebApp
+                    onZoomChanged: webView.sendZoom()
+                }
+
+                Connections {
                     target: webView
                     onRecvAsyncMessage: {
-                        if (message === "embed:pageMetadata" && data.favicon
+                        if (message === "embed:fullZoomWanted") {
+                            webView.sendZoom()
+                        } else if (message === "embed:pageMetadata" && data.favicon
                                 && WebApp.inScope(data.url || "")) {
                             window.pageIcon = data.favicon
                         }
