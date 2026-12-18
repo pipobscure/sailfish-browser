@@ -524,6 +524,11 @@ Page {
         }
     }
 
+    Connections {
+        target: webView.resourceController
+        onPlaybackHoldChanged: browserPage.updateHostedViewSuspension(browserPage.chromeHostView)
+    }
+
     function sendPageMessage(name, data) {
         if (chromeHostView) {
             chromeHostView.sendAsyncMessage(name, data)
@@ -706,6 +711,11 @@ Page {
         // Inactive. Keep rendering until Silica actually hides the page.
         if (browserPage.visible && view === chromeHostView
                 && view.visible && webView.foreground) {
+            view.resumeView()
+        } else if (view === chromeHostView && webView.resourceController.playbackHold) {
+            // Media keeps playing in the background: a suspended page stops
+            // its timers, so streams stop buffering, and it reads as hidden,
+            // which makes players such as YouTube pause.
             view.resumeView()
         } else {
             view.suspendView()

@@ -26,7 +26,10 @@ Item {
     property bool audioActive
     readonly property alias displayOff: screenBlanked.blanked
     property bool background
-
+    // True while media plays, and for a while after it stops so that the next
+    // track of a playlist can start: the page should be kept running, even in
+    // the background.
+    readonly property bool playbackHold: audioActive || playbackRelease.running
     property string _mediaState: "pause"
     property string _lastStateOwner
     property string _lastMetaOwner
@@ -38,6 +41,7 @@ Item {
     Component.onCompleted: {
         WebEngine.addObserver("network-enable")
         WebEngine.addObserver("webrtc-media-info")
+        WebEngine.addObserver("media-decoder-info")
         connectionHelper.notifyOfflineStatus()
     }
 
@@ -77,6 +81,11 @@ Item {
     onAudioActiveChanged: {
         if (!audioActive && screenBlanked.blanked) {
             delayedSuspend.suspendIntention = true
+        }
+        if (audioActive) {
+            playbackRelease.stop()
+        } else {
+            playbackRelease.restart()
         }
     }
 
@@ -185,6 +194,13 @@ Item {
                 start()
             }
         }
+    }
+
+    Timer {
+        id: playbackRelease
+
+        // As long as delayedSuspend waits for the next song.
+        interval: delayedSuspend.interval
     }
 
     Permissions {

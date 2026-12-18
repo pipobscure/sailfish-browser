@@ -48,6 +48,11 @@ ApplicationWindow {
         iface: "org.sailfishos.browser.webapp"
     }
 
+    // Tells when the page plays media, and claims audio playback for it.
+    Shared.ResourceController {
+        id: resourceController
+    }
+
     Connections {
         target: WebApp
         onNotificationActivated: notifications.activate(name, action)
@@ -291,6 +296,12 @@ ApplicationWindow {
                     width: backSwipe.width
                     height: backSwipe.height
                     url: WebApp.startUrl
+                    // As Sailfish.WebView's own, except that the page keeps
+                    // running in the background while it plays media.
+                    active: resourceController.playbackHold
+                            || !webViewPage
+                            || _appActive && (webViewPage.status === PageStatus.Active
+                                              || webViewPage.status === PageStatus.Deactivating)
 
                     property bool manifestChecked
 
